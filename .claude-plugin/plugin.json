@@ -1,7 +1,7 @@
 {
   "name": "spiral-gate",
-  "version": "0.3.1",
-  "description": "Keeps a coding agent's goal from changing without you. GOAL.md changes only when you approve, each question shows whether the change came from your messages or from the agent, and the goal returns after the conversation is summarized.",
+  "version": "0.4.0",
+  "description": "Keeps a coding agent's goal from changing without you. GOAL.md changes only when you approve, each question shows whether the change came from your messages or from the agent, the goal returns after the conversation is summarized, and the verifiers of Grok Build's /goal learn what you said during the work.",
   "author": {
     "name": "Masatsune Mekaru",
     "url": "https://github.com/dv9m59gnz8-cyber"
