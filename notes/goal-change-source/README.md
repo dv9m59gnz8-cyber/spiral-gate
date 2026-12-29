@@ -67,7 +67,15 @@ In Codex the test used `codex app-server`, the interface through which the termi
 
 If this is right, a goal that the user narrowed should need fewer verification rounds after change 1, and the number of wrongly accepted goals should not rise. If a real verifier already accepts such work as often without the field, the change is not needed.
 
-**Until then:** if a requirement changes, use `/goal clear` and set the goal again with the new wording.
+**Until then:** if a requirement changes, use `/goal clear` and set the goal again with the new wording, or install the plugin.
+
+## A repair from outside
+
+Version 0.4.0 of the plugin in this repository does change 1 with hooks: [`hooks/verifier.py`](../../hooks/verifier.py), about 130 lines without dependencies. When a verifier is about to answer, it receives the user's messages once, copied from the session record of Grok Build. Messages sent during the work are used only if the record flags them as such, and ordinary prompts only if the record lists them as typed. Scheduled prompts and messages of other agents are left out.
+
+The scene above was run again with the plugin. All verifiers received the message, and those that corrected their verdict after it ended the goal as complete. In a run without a message from the user, the verifiers received nothing extra. The replies were scripted, so this shows that the way is open and not how a real verifier decides.
+
+This costs one more reply for each verifier. A field in the first request, as in change 1, would not.
 
 ## Run it
 
