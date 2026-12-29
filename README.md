@@ -82,6 +82,9 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 - It protects the goal file, not the code. An agent can still do work that does not fit the goal.
 - "Words match your message" is a comparison of words, not of meaning. A line matches when at least 80% of its words and all of its numbers are in one of your messages, the closest sentence agrees with it on "not", and that sentence is not a question. "Replace A with B" and "replace B with A" still look the same to it. The question quotes your sentence so that you can judge.
+- In Claude Code, an option that you choose in a question dialog of the agent, or an answer that you type there, counts as your words. The option was written by the agent, so the question says "You chose". The text of the agent's own question does not count, so a plain "Yes" matches nothing.
+- Nothing is kept from before `GOAL.md` exists. If the agent leaves something out of the first goal, a later line for it is treated as the agent's idea until you mention it again.
+- When nobody can answer, for example in `claude -p`, the client refuses the change. The record then says that you did not approve it, "a no, or nobody there to answer", because the gate cannot tell the two apart.
 - Shell commands that write to the file in the usual ways are refused. A program can still change it in other ways. The change is then recorded as not confirmed and the agent is told to report it. An ordinary `git checkout` of another branch can cause such a record as well.
 - In Grok Build the goal returns with the first edit or shell command after the summary, not at once, because Grok Build reads nothing from a hook at that moment. An agent that only reads files or answers does not get it.
 - A command that only changes indentation, or that moves other lines around a nested line, can change the meaning without being noticed. When two lines are exchanged, one of them can keep its agreement under another heading.
@@ -97,13 +100,13 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 ## What has been checked
 
-The 59 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
+The 63 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
 
 | Program | What was run |
 |---|---|
 | Grok Build 1.0.122 | Approve, hold, ask once, decline, refuse, a change in the user's words; agreement by reply with approvals switched off; and the return of the goal after `/compact` |
 | Codex 0.180.0 | Hold, question by number, refusal without the reply, agreement by reply, shell rule, and the return of the goal after an automatic summary |
-| Claude Code 2.1.358 | Hold, shell rule, agreement by reply with approvals switched off, and the return of the goal after `/compact`; the permission prompt was not run |
+| Claude Code 2.1.358 | Hold, shell rule, agreement by reply with approvals switched off, and the return of the goal after `/compact`; an option chosen in the question dialog, followed by the permission prompt and its approval |
 
 It has **not** been tested on macOS or Windows, in long real projects, or for whether it improves results. Reports of what breaks are welcome in the [issues](https://github.com/dv9m59gnz8-cyber/spiral-gate/issues).
 
