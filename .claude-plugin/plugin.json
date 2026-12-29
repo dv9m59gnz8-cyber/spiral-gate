@@ -1,0 +1,16 @@
+{
+  "name": "spiral-gate",
+  "version": "0.1.0",
+  "description": "Keeps a coding agent's goal from changing without you. GOAL.md changes only when you approve, and each question shows whether the change came from your messages or from the agent.",
+  "author": {
+    "name": "Masatsune Mekaru",
+    "url": "https://github.com/dv9m59gnz8-cyber"
+  },
+  "homepage": "https://github.com/dv9m59gnz8-cyber/spiral-gate",
+  "repository": "https://github.com/dv9m59gnz8-cyber/spiral-gate",
+  "license": "MIT",
+  "keywords": [
+    "spiral-gate",
+    "spiral gate"
+  ]
+}
