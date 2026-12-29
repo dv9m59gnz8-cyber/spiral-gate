@@ -1,5 +1,5 @@
 {
-  "description": "Asks the user before GOAL.md changes, records what was agreed, and gives the agent the goal again after a summary.",
+  "description": "Asks the user before GOAL.md changes, records what was agreed, gives the agent the goal again after a summary, and tells the verifiers of /goal what the user said during the work.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -66,6 +66,28 @@
           {
             "type": "command",
             "command": "python3 \"${GROK_PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/hooks/gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${GROK_PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/hooks/verifier.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${GROK_PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/hooks/verifier.py\"",
             "timeout": 10
           }
         ]

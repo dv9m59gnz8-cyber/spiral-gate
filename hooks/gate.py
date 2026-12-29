@@ -151,7 +151,7 @@ def read(path):
 
 
 def valid(s):
-    ok = isinstance(s, dict) and isinstance(s.get("turn"), int) and isinstance(s.get("n"), int) and (s.get("goal") is None or isinstance(s["goal"], str))
+    ok = isinstance(s, dict) and isinstance(s.get("turn"), int) and isinstance(s.get("n"), int) and isinstance(s.get("seen", 0), int) and (s.get("goal") is None or isinstance(s["goal"], str))
     ok = ok and all(isinstance(s.get(k), list) and all(isinstance(x, dict) for x in s[k]) for k in ("messages", "proposals"))
     ok = ok and all(isinstance(s.get(k, []), list) and all(isinstance(x, str) for x in s.get(k, [])) for k in ("ok", "remind", "told", "skip"))
     ok = ok and all({"t", "text"} <= set(m) for m in s["messages"])
@@ -179,6 +179,7 @@ class Gate:
         self.by_reply = codex or self.mode in ("bypassPermissions", "dontAsk")
         self.prompt = get("prompt")
         self.source = get("source")
+        self.transcript = get("transcriptPath", "transcript_path")
         self.session = get("sessionId", "session_id") or "-"
         self.now = datetime.datetime.now().timestamp()
         self.goal, self.history = (os.path.join(self.root, n) for n in (GOAL, HISTORY))
@@ -296,20 +297,44 @@ class Gate:
         if self.child or (read(self.goal) is None and not self.s["proposals"]) or re.match(r"\s*<(?:system-reminder|task-notification)", self.prompt):
             return None        # keep nothing before a goal exists; skip text that is not the user's
         self.reconcile(wait=False)
+        self.heard(self.prompt, self.now)
+
+    def heard(self, prompt, t):
         self.s["turn"] += 1
         for p in self.s["proposals"]:
             if p["status"] == "using":        # agreed, but the edit was never reported as done
                 p["status"] = "agreed"
         goal = read(self.goal)
-        if AS_IS.fullmatch(self.prompt) and goal and not too_long(goal) and not any(p["status"] == "asked" and p.get("n") for p in self.s["proposals"]):
+        if AS_IS.fullmatch(prompt) and goal and not too_long(goal) and not any(p["status"] == "asked" and p.get("n") for p in self.s["proposals"]):
             now, ok = list(dict.fromkeys(lines(goal))), self.s.get("ok", [])
             gone, new = [x for x in dict.fromkeys(ok) if x not in now], [x for x in now if x not in ok]
             self.record("confirmed by you", gone, new, dict.fromkeys(gone + new, "confirmed as the file stands"))
-        m = REPLY.fullmatch(self.prompt)
+        m = REPLY.fullmatch(prompt)
         for p in self.s["proposals"] if m else []:
             if p.get("n") == int(m[2]) and p["status"] in ("asked", "agreed"):
                 p["status"] = "agreed" if m[1].lower() == "yes" else "asked"
-        self.s["messages"] = (self.s["messages"] + [dict(t=self.now, text=self.prompt[:CLIP])])[-KEEP:]
+        self.s["messages"] = (self.s["messages"] + [dict(t=t, text=prompt[:CLIP])])[-KEEP:]
+
+    def listen(self):
+        """Grok Build tells hooks nothing about a message that the user sends while the agent works. Take it from the session record."""
+        seen, found = self.s.get("seen", 0), []
+        if self.child or os.path.basename(self.transcript) != "updates.jsonl":
+            return
+        with contextlib.suppress(OSError), open(self.transcript, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"interjection"' in line and '"user_message_chunk"' in line:
+                    with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                        e = json.loads(line)
+                        u = e["params"]["update"]
+                        if u["sessionUpdate"] == "user_message_chunk" and u["_meta"]["interjection"] is True and e["timestamp"] * 10**6 >= seen - 10**6:
+                            us = int(e.get("timestamp_us") or e["timestamp"] * 10**6)
+                            text = u["content"]["_meta"]["displayText"].strip()
+                            if us > seen and text:
+                                found.append((us, text))
+        for us, text in sorted(found):
+            self.s["seen"] = us
+            if read(self.goal) is not None or self.s["proposals"]:        # keep nothing before a goal exists
+                self.heard(text, us / 10**6)
 
     def pre(self):
         if not isinstance(self.input, dict):
@@ -335,6 +360,7 @@ class Gate:
             return "deny", f"{HISTORY} is written by Spiral Gate only. Leave it unchanged."
         last = self.s["goal"]
         self.reconcile()
+        self.listen()
         if new is None:
             return "deny", f"The old text is not in {GOAL}. Read the file again before you edit it."
         if any(len(x) > 300 for x in lines(new) if x not in lines(cur)):
