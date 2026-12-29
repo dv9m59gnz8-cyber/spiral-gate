@@ -29,7 +29,7 @@ When a session gets long, the program replaces the conversation by a summary, an
 - lines that you agreed to and that are no longer in the file, and
 - changes that you were asked about and did not approve.
 
-If no line has a recorded agreement, the text is not inserted: the agent is told to read the file and that you have not confirmed it. If you wrote the file by hand, or come from an older version, send `yes goal` as the whole message to confirm the file as it stands.
+If no line has a recorded agreement, the text is not inserted: the agent is told to read the file and that you have not confirmed it. If you wrote the file by hand, or come from an older version, read the file, and then send `yes goal` as the whole message to confirm it as it stands. The plugin does not list the lines first.
 
 ### The goal ledger
 
@@ -84,7 +84,7 @@ This must be the whole message. It lets exactly that change through, once, and o
 - "Words match your message" is a comparison of words, not of meaning. A line matches when at least 80% of its words and all of its numbers are in one of your messages, the closest sentence agrees with it on "not", and that sentence is not a question. "Replace A with B" and "replace B with A" still look the same to it. The question quotes your sentence so that you can judge.
 - Shell commands that write to the file in the usual ways are refused. A program can still change it in other ways. The change is then recorded as not confirmed and the agent is told to report it. An ordinary `git checkout` of another branch can cause such a record as well.
 - In Grok Build the goal returns with the first edit or shell command after the summary, not at once, because Grok Build reads nothing from a hook at that moment. An agent that only reads files or answers does not get it.
-- A command that only changes indentation, or that moves other lines around a nested line, can change the meaning without being noticed.
+- A command that only changes indentation, or that moves other lines around a nested line, can change the meaning without being noticed. When two lines are exchanged, one of them can keep its agreement under another heading.
 - Invisible characters in a line are shown to you unchanged.
 - Giving the goal back does not make the agent follow it.
 - The ledger knows "you" only as whoever sat at the computer. It does not record names, and it does not list changes that were recorded before version 0.3.0.
