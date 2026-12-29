@@ -69,6 +69,41 @@ class T(unittest.TestCase):
         d, why = self.swap(OLD + "\n- The export must also work with 2 GB files.")
         self.assertEqual(d, "ask"); self.assertIn("You wrote", why)
 
+    def record(self, *rows):
+        """The session record of Grok Build: (text, sent during the work?)."""
+        p = os.path.join(self.d.name, "updates.jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            for text, flag in rows:
+                now = time.time()
+                u = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "x", "_meta": {"displayText": text}}, "_meta": {"interjection": True} if flag else {}}
+                f.write(json.dumps({"timestamp": int(now), "timestamp_us": int(now * 10**6), "params": {"update": u}}) + "\n")
+        return p
+
+    def test_a_message_sent_during_the_work_counts_as_the_users(self):
+        self.start(); self.say("Go on."); p = self.record(("Use a compact binary file format.", True))
+        d, why = self.swap(transcriptPath=p)
+        self.assertEqual(d, "ask"); self.assertIn("match your message", why)
+
+    def test_a_record_that_is_not_marked_as_sent_by_the_user_does_not_count(self):
+        self.start(); self.say("Go on."); p = self.record(("Use a compact binary file format.", False))
+        self.assertEqual(self.swap(transcriptPath=p)[0], "deny")
+
+    def test_a_message_during_the_work_is_counted_once(self):
+        self.start(); self.say("Go on."); p = self.record(("Hurry up.", True))
+        self.assertEqual(self.swap(transcriptPath=p)[0], "deny"); self.assertEqual(self.swap(transcriptPath=p)[0], "deny")
+        self.record(("Continue.", True)); d, why = self.swap(transcriptPath=p)
+        self.assertEqual(d, "ask"); self.assertIn("own proposal", why)
+
+    def test_a_subagent_does_not_bring_in_messages(self):
+        self.start(); self.say("Go on."); p = self.record(("Use a compact binary file format.", True))
+        self.assertEqual(self.swap(transcriptPath=p, agent="general-purpose")[0], "deny")
+
+    def test_a_reply_sent_during_the_work_is_accepted(self):
+        self.start(); self.say("a", permission_mode="bypassPermissions"); self.swap(permission_mode="bypassPermissions")
+        self.say("b", permission_mode="bypassPermissions"); d, why = self.swap(permission_mode="bypassPermissions")
+        self.assertIn("yes goal 1", why); p = self.record(("yes goal 1", True))
+        self.assertIsNone(self.swap(permission_mode="bypassPermissions", transcriptPath=p)[0])
+
     def test_a_different_number_is_not_from_the_user(self):
         self.start(); self.say("The export must also work with 2 GB files.")
         self.assertEqual(self.swap(OLD + "\n- The export must also work with 20 GB files.")[0], "deny")
