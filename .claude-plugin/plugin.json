@@ -1,6 +1,6 @@
 {
   "name": "spiral-gate",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Keeps a coding agent's goal from changing without you. GOAL.md changes only when you approve, each question shows whether the change came from your messages or from the agent, and the goal returns after the conversation is summarized.",
   "author": {
     "name": "Masatsune Mekaru",
