@@ -2,7 +2,8 @@
 """Spiral Gate for coding agents: the goal file changes only when the user agrees.
 
 Reads one hook event as JSON on stdin and answers on stdout. Python 3.8+, standard library only.
-It opens no network connection. Environment variables read: the plugin data directory and the project root.
+It opens no network connection. Environment variables read: the plugin data
+directory, the project root, and whether GROK_HOOK_EVENT is set, which tells that the client is Grok Build.
 
 Files
   GOAL.md               the goal, in the project root (agent edits go through the gate)
