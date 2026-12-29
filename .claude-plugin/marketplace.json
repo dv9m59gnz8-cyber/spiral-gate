@@ -1,0 +1,14 @@
+{
+  "name": "spiral-gate",
+  "description": "Your coding agent's goal changes only when you agree.",
+  "owner": {
+    "name": "Masatsune Mekaru"
+  },
+  "plugins": [
+    {
+      "name": "spiral-gate",
+      "source": "./",
+      "description": "Asks you before GOAL.md changes and says whose idea the change is."
+    }
+  ]
+}
