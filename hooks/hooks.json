@@ -14,7 +14,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(search_replace|write|Write|Edit|MultiEdit|apply_patch|run_terminal_command|Bash)$",
+        "matcher": "^(search_replace|write|Write|Edit|MultiEdit|apply_patch|run_terminal_command|Bash|AskUserQuestion)$",
         "hooks": [
           {
             "type": "command",
@@ -26,7 +26,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(search_replace|write|Write|Edit|MultiEdit|apply_patch|run_terminal_command|Bash)$",
+        "matcher": "^(search_replace|write|Write|Edit|MultiEdit|apply_patch|run_terminal_command|Bash|AskUserQuestion)$",
         "hooks": [
           {
             "type": "command",

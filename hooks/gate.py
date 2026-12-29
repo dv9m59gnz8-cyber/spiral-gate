@@ -23,13 +23,14 @@ import sys
 GOAL, HISTORY = "GOAL.md", "GOAL.history.md"
 EDIT = {"search_replace", "write", "edit", "multiedit", "apply_patch"}
 SHELL = {"run_terminal_command", "bash"}
+CHOICE = "askuserquestion"            # Claude Code: the agent offers options, and the user chooses or types
 KEEP, CLIP, DAYS = 50, 4000, 30       # messages kept, characters kept of each, days kept
 MAX_LINES, MAX_CHARS = 500, 60000     # a longer goal file is not judged, and agent edits to it are refused
 REMIND = 6000                         # a longer goal is not repeated after a summary; the agent is told to read the file
 SAME, SUPPORT = 0.75, 0.8             # share of words that makes two texts "similar" / matches a line to a message
 STOP = set("a an the to of in on for and or is are be it its this that with as at by from we you i should must will".split())
 CJK = r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+"
-NOT = re.compile(r"\b(?:not|no|never|without|cannot|nor|avoid|drop|stop|remove|instead)\b|n['\u2019]t\b|ない|ません|ずに|やめ|禁止|不要|不|别|沒|没|않|말", re.I)
+NOT = re.compile(r"\b(?:not|no|never|without|cannot|nor|avoid|drop|stop|remove|instead|omit|exclude|skip|except|leave\s+(?:\w+\s+){0,4}?out|leaving\s+out)\b|n['\u2019]t\b|[うくぐすつぬぶむる]な(?=[\s。！!」』]|$)|ない|ません|ずに|やめ|禁止|不要|不|别|沒|没|않|말", re.I)
 REPLY = re.compile(r"\s*(yes|no)\s+goal\s+(\d+)\s*[.!\u3002]?\s*", re.I)      # the whole message, nothing else
 AS_IS = re.compile(r"\s*yes\s+goal\s*[.!\u3002]?\s*", re.I)       # the user confirms the file as it stands
 OWN, GONE = "the agent's own proposal, not found in your messages", "you did not mention removing it"
@@ -108,7 +109,7 @@ def source(line, messages, after=0, need=SUPPORT, negation=True):
         if len(w & have) / len(w) >= need and all(x in have for x in w if re.search(r"\d", x)):
             best = max(re.split(r"(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])|\n", m["text"]), key=lambda x: len(w & set(words(x)))).strip()
             if not best.endswith(("?", "\uff1f")) and (not negation or bool(NOT.search(best)) == bool(NOT.search(line))):
-                return dict(t=m["t"], text=best)
+                return dict(t=m["t"], text=best, chosen=bool(m.get("chosen")))
     return None
 
 
@@ -152,7 +153,7 @@ def read(path):
 def valid(s):
     ok = isinstance(s, dict) and isinstance(s.get("turn"), int) and isinstance(s.get("n"), int) and (s.get("goal") is None or isinstance(s["goal"], str))
     ok = ok and all(isinstance(s.get(k), list) and all(isinstance(x, dict) for x in s[k]) for k in ("messages", "proposals"))
-    ok = ok and all(isinstance(s.get(k, []), list) and all(isinstance(x, str) for x in s.get(k, [])) for k in ("ok", "remind", "told"))
+    ok = ok and all(isinstance(s.get(k, []), list) and all(isinstance(x, str) for x in s.get(k, [])) for k in ("ok", "remind", "told", "skip"))
     ok = ok and all({"t", "text"} <= set(m) for m in s["messages"])
     return ok and all({"rem", "add", "t", "turn", "status", "notes", "id"} <= set(p) for p in s["proposals"])
 
@@ -171,6 +172,7 @@ class Gate:
         self.mode = get("permission_mode", "permissionMode") or "default"
         self.tool = get("toolName", "tool_name").lower()
         self.input = e.get("toolInput", e.get("tool_input", {}))
+        self.answer = e.get("tool_response", e.get("toolResponse"))
         self.id = get("toolUseId", "tool_use_id")
         self.child = get("subagentType", "agent_type")
         codex = "turn_id" in e      # Codex cannot ask from a hook: it would ignore the question and let the edit through
@@ -314,6 +316,8 @@ class Gate:
             raise TypeError("tool input")
         if self.tool in SHELL:
             return self.pre_shell()
+        if self.tool == CHOICE and self.input.get("answers"):      # answers that the agent wrote itself are not the user's
+            self.s["skip"] = (self.s.get("skip", []) + [self.id])[-20:]
         if self.tool not in EDIT:
             return None
         cur = read(self.goal)
@@ -355,7 +359,7 @@ class Gate:
 
     def first(self, add, last):
         if any(p["status"] == "asked" and p["add"] == add and not p["rem"] for p in self.s["proposals"]):
-            return "deny", f"The user was asked about this text for {GOAL} and did not approve it. Ask what should be different."
+            return "deny", f"This text for {GOAL} was put to the user, and the user did not approve it (a no, or nobody there to answer). Ask what should be different."
         self.propose([], add, "asked")
         gone = f" {GOAL} existed before and was deleted; it said: {'; '.join(map(quote, lines(last)))}." if last else ""
         return self.question(f"First {GOAL}. Approve only if every line is what you want: " + "; ".join(quote(x) for x in add if x.lower() != "# goal") + "." + gone)
@@ -378,7 +382,7 @@ class Gate:
         gone = {x: source(x, self.s["messages"], after, 0.5, False) for x in rem if x not in moved}
         found = any(src.values()) if src else any(gone.values())
         if refused and exact and not found:
-            return "deny", (f"The user was asked about this change on {self.when(old['t'])} and did not approve it. {GOAL} stays as it is. "
+            return "deny", (f"This change was put to the user on {self.when(old['t'])}, and the user did not approve it (a no, or nobody there to answer). {GOAL} stays as it is. "
                             "Do not propose it again unless the user brings it up.")
         if not found and (old is None or (old["status"] == "held" and old["turn"] == self.s["turn"])):
             if old is None:
@@ -387,7 +391,7 @@ class Gate:
                             "and tell the user in your reply what you would change and what it is based on. "
                             "If the user did ask for it, write the line in the user's own words. "
                             "If you propose it again in a later turn, the user is asked once.")
-        said = lambda m, no: f"words match your message of {self.when(m['t'])}" if m else no
+        said = lambda m, no: f"words match your {'answer to a question' if m['chosen'] else 'message'} of {self.when(m['t'])}" if m else no
         notes = {**{x: said(m, GONE) for x, m in gone.items()}, **{x: said(m, OWN) for x, m in src.items()}, **{x: "moved" for x in moved}}
         for x in add:
             if heading(x, self.new):
@@ -399,7 +403,7 @@ class Gate:
             say.append(f"You did not approve {'this' if exact else 'a similar'} change on {self.when(old['t'])}.")
         if gone:
             say.append("Removes: " + "; ".join(quote(x) + note(x) for x in gone) + ".")
-        say += [f"You wrote: {quote(x)}" for x in dict.fromkeys(m["text"][:200] for m in {**gone, **src}.values() if m)]
+        say += [f"You {'chose' if c else 'wrote'}: {quote(x)}" for x, c in dict.fromkeys((m["text"][:200], m["chosen"]) for m in {**gone, **src}.values() if m)]
         say.append("After a no, it is not asked again unless you bring it up.")
         if exact:
             self.s["proposals"].remove(exact)
@@ -446,7 +450,18 @@ class Gate:
             return "deny", (f"Change {GOAL} with the edit tool, not with a shell command, so that the user can see the change. "
                             f"{HISTORY} is written by Spiral Gate only.")
 
+    def chosen(self):
+        """What the user chose or typed in the client's question dialog counts as the user's words. The agent's question does not."""
+        r = self.answer if isinstance(self.answer, dict) else {}
+        if self.child or not self.id or self.id in self.s.get("skip", []) or read(self.goal) is None:
+            return
+        for x in (r.get("answers") or {}).values() if isinstance(r.get("answers"), dict) else []:
+            if isinstance(x, str) and x.strip():
+                self.s["messages"] = (self.s["messages"] + [dict(t=self.now, text=x[:CLIP], chosen=True)])[-KEEP:]
+
     def post(self):
+        if self.tool == CHOICE:
+            return self.chosen()
         if self.tool in SHELL:
             how = "while a command ran (for example git or a script), not confirmed through the gate"
             cur = read(self.goal)
@@ -531,7 +546,7 @@ class Gate:
         if tell:
             out.append("The user agreed to these lines earlier, and they are no longer in the file: " + "; ".join(tell) + ". Tell the user.")
         say = lambda p: "- " + "; ".join([f"add {quote(x)}" for x in p["add"]] + [f"remove {quote(x)}" for x in p["rem"]])[:600]
-        for status, head in ((("agreed", "using"), "The user agreed to this change, and it is not made yet:"), (("asked",), "Asked, and not approved by the user:")):
+        for status, head in ((("agreed", "using"), "The user agreed to this change, and it is not made yet:"), (("asked",), "Asked, and not approved by the user (a no, or nobody there to answer):")):
             found = [say(p) for p in self.s["proposals"] if p["status"] in status and not took_effect(p, goal)][-5:]
             if found:
                 out.append(head + "\n" + "\n".join(found))
