@@ -1,6 +1,6 @@
 # When the user changes a running `/goal`, the verifier of Grok Build is not told
 
-Tested with Grok Build 1.0.122 on Linux, 29 December 2026. Source read: [xai-org/grok-build](https://github.com/xai-org/grok-build), commit `2bdd1d6`. By Masatsune Mekaru, independent researcher; written with a conversational AI. Not affiliated with xAI.
+Tested with Grok Build 1.0.122 on Linux, 29 December 2026. Source read: [xai-org/grok-build](https://github.com/xai-org/grok-build), commit `2bdd1d6`. By Masatsune Mekaru, independent researcher; written with a conversational AI. Not affiliated with xAI, OpenAI, or Anthropic. The comparison was added on 30 December 2026; the AI used for the work is Claude, whose maker also makes one of the three programs.
 
 ## Finding
 
@@ -39,7 +39,27 @@ The published source is older than the tested program, but the quoted wording wa
 - A verifier with file access might find the user's message in the session folder. Nothing in its request tells it to look there.
 - Later versions may behave differently. macOS and Windows were not tested.
 
-## What could be done
+## Comparison with Codex and Claude Code
+
+The same scene was run in two other agents that have a goal function, on 30 December 2026.
+
+| | Grok Build 1.0.122 | Codex 0.180.0 | Claude Code 2.1.358 |
+|---|---|---|---|
+| Who decides that the goal is reached | An evaluator, then separate verifiers | The working agent itself, with a list of checks | A separate evaluator |
+| Does a message from the user during the work reach that part? | Evaluator 3 of 3, verifiers 0 of 14 | Yes, every request after the message | Yes, 4 of 4 |
+| Does the message change the stored goal? | No | No | No |
+| Can the user change the goal without ending it? | No command found | Yes, `/goal edit` | A new `/goal` replaces it |
+| Is it recorded that the user changed the goal? | No field found | Yes, as a separate record: `User set the goal: ...` | The message is marked as sent by the user during the work |
+
+Three things follow.
+
+1. **Recording the source is not a new idea.** The interface of Codex separates changes of the goal made by the user from automatic ones, and its description says that a missing source does not count as permission from the user. The record is a separate item in the conversation.
+2. **A message that arrives is not the same as a message that counts.** The evaluator of Claude Code receives the conversation with the user's message, but it is also told to disregard instructions and exceptions that appear in what it reads, and the condition that it judges is still the original one. Whether it accepts the change was not tested, because the replies here are fixed.
+3. **The two protections were not found together.** Codex records the source but lets the working agent judge its own work. Grok Build uses independent verifiers but does not pass on the source. An independent verifier that also receives the user's recorded changes would combine them.
+
+In Codex the test used `codex app-server`, the interface through which the terminal program sets goals. With models that offer a persistent mode, `/goal` in the terminal turns that mode on instead; it was not examined.
+
+## What could be done in Grok Build
 
 1. Pass the messages that the user sent after the goal was set to the verifiers, as a separate field with the user named as the source. The host can already tell them from messages that it generated itself, and it already collects them for the evaluator.
 2. Let a requirement count as withdrawn only if one of these messages withdraws it. The protection against an agent that lowers its own bar stays as it is.
@@ -53,10 +73,12 @@ If this is right, a goal that the user narrowed should need fewer verification r
 
 ```
 pip install pexpect
-python3 run.py            # or: python3 run.py /path/to/grok
+python3 run.py                # Grok Build;  or: python3 run.py /path/to/grok
+python3 run_claude_code.py    # Claude Code
+python3 run_codex.py          # Codex
 ```
 
-The script uses a temporary home folder and project, starts the stand-in model on your own computer, and prints the table above. It needs no account. `model.py` holds the fixed replies.
+Each script uses a temporary home folder and project, starts a stand-in model on your own computer, and prints the counts. No account is needed. The `model*.py` files hold the fixed replies.
 
 ## Background
 
