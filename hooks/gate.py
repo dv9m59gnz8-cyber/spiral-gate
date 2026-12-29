@@ -6,7 +6,7 @@ It opens no network connection. Environment variables read: the plugin data dire
 
 Files
   GOAL.md               the goal, in the project root (agent edits go through the gate)
-  GOAL.history.md       written by this program: every confirmed change, with time and source
+  GOAL.history.md       written by this program: every change that it sees, with time, source, and whether you agreed
   <plugin data>/*.json  the user's recent messages and open proposals, on this computer only
 """
 import contextlib
@@ -24,11 +24,13 @@ EDIT = {"search_replace", "write", "edit", "multiedit", "apply_patch"}
 SHELL = {"run_terminal_command", "bash"}
 KEEP, CLIP, DAYS = 50, 4000, 30       # messages kept, characters kept of each, days kept
 MAX_LINES, MAX_CHARS = 500, 60000     # a longer goal file is not judged, and agent edits to it are refused
+REMIND = 6000                         # a longer goal is not repeated after a summary; the agent is told to read the file
 SAME, SUPPORT = 0.75, 0.8             # share of words that makes two texts "similar" / matches a line to a message
 STOP = set("a an the to of in on for and or is are be it its this that with as at by from we you i should must will".split())
 CJK = r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+"
 NOT = re.compile(r"\b(?:not|no|never|without|cannot|nor|avoid|drop|stop|remove|instead)\b|n['\u2019]t\b|ない|ません|ずに|やめ|禁止|不要|不|别|沒|没|않|말", re.I)
 REPLY = re.compile(r"\s*(yes|no)\s+goal\s+(\d+)\s*[.!\u3002]?\s*", re.I)      # the whole message, nothing else
+AS_IS = re.compile(r"\s*yes\s+goal\s*[.!\u3002]?\s*", re.I)       # the user confirms the file as it stands
 OWN, GONE = "the agent's own proposal, not found in your messages", "you did not mention removing it"
 
 
@@ -83,6 +85,10 @@ def took_effect(p, text):
     return all(x in now for x in p["add"]) and not any(x in now for x in p["rem"] if x not in p["add"])
 
 
+def indents(text):
+    return {x.strip(): x[:len(x) - len(x.lstrip())] for x in (text or "").splitlines() if x.strip()}
+
+
 def key_of(cur, new):
     return hashlib.sha256(json.dumps([lines(cur), lines(new)]).encode()).hexdigest()
 
@@ -124,7 +130,7 @@ def patch(text, ours, read_goal):
             goal = [x[1:] for x in body.split("\n") if x[:1] == "+"]
         elif kind == "Update":
             for hunk in re.split(r"(?m)^@@.*\n?", body):
-                rows = [x or " " for x in hunk.split("\n")] if hunk.strip() else []
+                rows = [x or " " for x in (hunk[:-1] if hunk[-1:] == "\n" else hunk).split("\n")] if hunk.strip() else []
                 a, b = ([x[1:].rstrip() for x in rows if x[0] != c] for c in "+-")
                 at = next((k for k in range(len(goal) - len(a) + 1) if [x.rstrip() for x in goal[k:k + len(a)]] == a), None) if a else len(goal)
                 if rows and at is None:
@@ -145,6 +151,7 @@ def read(path):
 def valid(s):
     ok = isinstance(s, dict) and isinstance(s.get("turn"), int) and isinstance(s.get("n"), int) and (s.get("goal") is None or isinstance(s["goal"], str))
     ok = ok and all(isinstance(s.get(k), list) and all(isinstance(x, dict) for x in s[k]) for k in ("messages", "proposals"))
+    ok = ok and all(isinstance(s.get(k, []), list) and all(isinstance(x, str) for x in s.get(k, [])) for k in ("ok", "remind", "told"))
     ok = ok and all({"t", "text"} <= set(m) for m in s["messages"])
     return ok and all({"rem", "add", "t", "turn", "status", "notes", "id"} <= set(p) for p in s["proposals"])
 
@@ -168,6 +175,8 @@ class Gate:
         codex = "turn_id" in e      # Codex cannot ask from a hook: it would ignore the question and let the edit through
         self.by_reply = codex or self.mode in ("bypassPermissions", "dontAsk")
         self.prompt = get("prompt")
+        self.source = get("source")
+        self.session = get("sessionId", "session_id") or "-"
         self.now = datetime.datetime.now().timestamp()
         self.goal, self.history = (os.path.join(self.root, n) for n in (GOAL, HISTORY))
         self.file = os.path.join(data, hashlib.sha256(self.root.encode("utf-8", "replace")).hexdigest()[:16] + ".json")
@@ -221,12 +230,21 @@ class Gate:
                         f"To agree, reply: yes goal {n}\nTo decline, reply: no goal {n}")
 
     def record(self, how, rem, add, notes=None):
-        if not (rem or add) or os.path.islink(self.history):    # never write through a link
+        if not (rem or add):
             return
+        yes = how.startswith("confirmed")
+        if yes:
+            self.s["ok"] = ([x for x in self.s.get("ok", []) if x not in rem and x not in add] + add)[-2 * MAX_LINES:]
+        else:      # a line that was moved without the user may stand under another heading now
+            self.s["ok"] = [x for x in self.s.get("ok", []) if not (x in rem and x in add)]
         note = lambda x: f" ({notes[x]})" if notes and x in notes else ""
         out = "" if read(self.history) else "# History of GOAL.md\n\nWritten by Spiral Gate. Times are local.\n"
         out += f"\n## {self.when(self.now)}: {how}\n\n"
         out += "".join(f"- removed: {quote(x)}{note(x)}\n" for x in rem) + "".join(f"- added: {quote(x)}{note(x)}\n" for x in add)
+        if os.path.islink(self.history):    # never write through a link
+            return
+        entry = [[c, x[:2000], (notes or {}).get(x) or ("first goal" if yes else "")] for c, xs in (("removed", rem), ("added", add)) for x in xs]
+        out += "<!-- spiral-gate " + json.dumps(dict(time=self.when(self.now), agreed=yes, how=how, changes=entry)).replace("<", "\\u003c").replace(">", "\\u003e") + " -->\n"      # for tools/ledger.py
         fd = os.open(self.history, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o644)
         with open(fd, "a", encoding="utf-8", errors="replace") as f:
             f.write(out)
@@ -234,15 +252,18 @@ class Gate:
     def reconcile(self, how="changed outside the gate (by hand or by another program)", wait=True):
         """Note a change of GOAL.md that did not pass through the gate. Returns the change, if any."""
         cur, old = read(self.goal), self.s["goal"]
-        self.s["goal"] = cur
         if old is None or cur == old:
+            self.s["goal"] = cur
             return None
         if too_long(old) or too_long(cur):
+            self.s["goal"] = cur
             self.record(how + "; too long to compare", ["(not listed)"], [])
             return ["(too long to compare)"], []
         rem, add = changed(old, cur)
-        open_adds = [x for p in self.s["proposals"] if wait and p["status"] == "asked" and p["id"] and not p.get("n") and p["turn"] == self.s["turn"] for x in p["add"] + p["rem"]]
-        rem, add = [x for x in rem if x not in open_adds], [x for x in add if x not in open_adds]
+        open_adds = [x for p in self.s["proposals"] if wait and p["id"] and (p["status"] == "using" or (p["status"] == "asked" and not p.get("n"))) and p["turn"] == self.s["turn"] for x in p["add"] + p["rem"]]
+        if any(x in open_adds for x in rem + add):
+            return None        # perhaps an approved edit that is not reported yet: look again at the next event
+        self.s["goal"] = cur
         self.record(how, rem, add)
         return (rem, add) if rem or add else None
 
@@ -273,6 +294,14 @@ class Gate:
             return None        # keep nothing before a goal exists; skip text that is not the user's
         self.reconcile(wait=False)
         self.s["turn"] += 1
+        for p in self.s["proposals"]:
+            if p["status"] == "using":        # agreed, but the edit was never reported as done
+                p["status"] = "agreed"
+        goal = read(self.goal)
+        if AS_IS.fullmatch(self.prompt) and goal and not too_long(goal) and not any(p["status"] == "asked" and p.get("n") for p in self.s["proposals"]):
+            now, ok = list(dict.fromkeys(lines(goal))), self.s.get("ok", [])
+            gone, new = [x for x in dict.fromkeys(ok) if x not in now], [x for x in now if x not in ok]
+            self.record("confirmed by you", gone, new, dict.fromkeys(gone + new, "confirmed as the file stands"))
         m = REPLY.fullmatch(self.prompt)
         for p in self.s["proposals"] if m else []:
             if p.get("n") == int(m[2]) and p["status"] in ("asked", "agreed"):
@@ -308,12 +337,15 @@ class Gate:
         if too_long(cur) or too_long(new):
             return "deny", f"{GOAL} is longer than Spiral Gate can check ({MAX_LINES} lines). Ask the user to shorten it or to edit it by hand."
         rem, add = changed(cur, new)
+        a, b = indents(cur), indents(new)
+        if any(a[x] != b[x] for x in a if x in b):
+            return "deny", f"This edit changes the indentation of a line that stays in {GOAL}, and so perhaps its meaning. Keep the indentation, or ask the user to change it by hand."
         if not rem and not add:
             return None
         self.new, self.key = new, key_of(cur, new)
         for p in self.s["proposals"]:
-            if p["status"] == "agreed" and p["key"] == self.key:
-                p.update(status="asked", id=self.id, turn=self.s["turn"])       # agreed in the chat; confirmed when it takes effect
+            if p["status"] == "agreed" and p.get("key") == self.key:
+                p.update(status="using", id=self.id, turn=self.s["turn"])       # agreed in the chat; confirmed when it takes effect
                 return None
         if self.mode == "plan":
             return "deny", (f"{GOAL} was not changed: in plan mode a new goal is not confirmed. "
@@ -415,10 +447,10 @@ class Gate:
 
     def post(self):
         if self.tool in SHELL:
-            how = "by a command (for example git or a script), not confirmed through the gate"
+            how = "while a command ran (for example git or a script), not confirmed through the gate"
             cur = read(self.goal)
             if self.s["goal"] is not None:
-                ch = self.reconcile("changed " + how, wait=False)
+                ch = self.reconcile("changed " + how)
             elif self.s.pop("absent", False) and cur is not None:
                 ch = ([], lines(cur)[:MAX_LINES])
                 self.record("created " + how, *ch)
@@ -426,7 +458,7 @@ class Gate:
             else:
                 ch = None
             if ch:
-                return "block", (f"The command changed {GOAL}, and the user has not confirmed the change. Removed: {ch[0]}. Added: {ch[1]}. "
+                return "block", (f"{GOAL} changed while this command ran, and the user has not confirmed the change. Removed: {ch[0]}. Added: {ch[1]}. "
                                  "Tell the user, and offer to restore the earlier text.")
             return None
         i = self.input if isinstance(self.input, dict) else {}
@@ -442,15 +474,67 @@ class Gate:
             p["status"] = "done"
             mine = p["rem"] + p["add"]
             rem, add = changed(self.s["goal"], read(self.goal))
-            waiting = mine + [x for q in self.s["proposals"] if q["status"] in ("asked", "agreed") and q["turn"] == self.s["turn"] for x in q["rem"] + q["add"]]
-            self.record("changed by an edit that the gate did not see beforehand", [x for x in rem if x not in waiting], [x for x in add if x not in waiting])
-            self.s["goal"] = read(self.goal)
+            others = [x for q in self.s["proposals"] if q is not p and q["status"] in ("asked", "agreed", "using") and q["turn"] == self.s["turn"] for x in q["rem"] + q["add"]]
+            waiting = [x for x in rem if x in others and x not in mine], [x for x in add if x in others and x not in mine]
+            self.record("changed by an edit that the gate did not see beforehand", [x for x in rem if x not in others + mine], [x for x in add if x not in others + mine])
+            self.s["goal"] = "\n".join([x for x in lines(read(self.goal)) if x not in waiting[1]] + waiting[0]) if any(waiting) else read(self.goal)      # still to be explained
         else:
             self.reconcile("changed by an edit that was not confirmed through the gate", wait=False)
         if p:
             self.s["proposals"].remove(p)      # carried out, or the tool failed: either way it is not a refusal
 
-    failed = post
+    def failed(self):
+        return self.post()
+
+    # after the client has replaced the conversation by a summary
+    def compacted(self):
+        """Grok Build reads nothing from this event, so the goal goes along with the session's next edit or command."""
+        if "GROK_HOOK_EVENT" in os.environ and not self.child:
+            self.s["remind"] = (self.s.get("remind", []) + [self.session])[-20:]
+
+    def session_start(self):
+        text = self.reminder() if self.source == "compact" and not self.child else None
+        return ("context", text) if text else None
+
+    def due(self):
+        """Grok Build: the text for a session that was summarized, once."""
+        if self.child or self.session not in self.s.get("remind", []):
+            return None
+        self.s["remind"] = [x for x in self.s["remind"] if x != self.session]
+        return self.reminder()
+
+    def reminder(self):
+        """The goal, which of its lines have a recorded agreement, and what the user did not approve."""
+        self.reconcile(wait=False)
+        goal, ok = read(self.goal), self.s.get("ok", [])
+        if goal is None or not os.path.realpath(self.goal).startswith(os.path.join(self.root, "")):       # a link out of the project is not followed
+            return None
+        now = [x for x in lines(goal) if x.lower() != "# goal"]
+        out = ["The conversation was summarized. The summary is not the goal: the goal is the file GOAL.md."]
+        new = [x for x in now if x not in ok]
+        help_ = 'If the file is right as it stands, the user can say so with the message "yes goal".'
+        if now and len(new) == len(now):
+            out.append(f"Read it before you go on. Spiral Gate has no recorded agreement of the user to any line in it. {help_}")
+        elif len(goal) > REMIND:
+            out.append("It is long. Read it before you go on.")
+            if new:
+                out.append(f"Lines with no recorded agreement of the user: {len(new)}. " + "; ".join(map(quote, new[:5])) + f". Ask the user before you rely on them. {help_}")
+        else:
+            mark = lambda x: x + "   [no recorded agreement]" if x.strip() in new else x
+            out.append("It says:\n" + "\n".join(mark(x.rstrip()) for x in goal.splitlines() if x.strip()))
+            if new:
+                out.append("A line with no recorded agreement may come from the user's own hand, from another program, or from an older version of the plugin, or it was moved without the user. "
+                           f"Ask the user before you rely on it. {help_}")
+        gone = [x for x in ok if x not in lines(goal)]
+        tell, self.s["told"] = [quote(x) for x in gone if x not in self.s.get("told", [])][:5], gone
+        if tell:
+            out.append("The user agreed to these lines earlier, and they are no longer in the file: " + "; ".join(tell) + ". Tell the user.")
+        say = lambda p: "- " + "; ".join([f"add {quote(x)}" for x in p["add"]] + [f"remove {quote(x)}" for x in p["rem"]])[:600]
+        for status, head in ((("agreed", "using"), "The user agreed to this change, and it is not made yet:"), (("asked",), "Asked, and not approved by the user:")):
+            found = [say(p) for p in self.s["proposals"] if p["status"] in status and not took_effect(p, goal)][-5:]
+            if found:
+                out.append(head + "\n" + "\n".join(found))
+        return "\n\n".join(out)
 
 
 @contextlib.contextmanager
@@ -472,11 +556,12 @@ def locked(data):
 
 def main():
     raw = sys.stdin.buffer.read()
-    event = None
+    event = more = None
     try:
         e = json.loads(raw.decode("utf-8", "replace"))
         event = re.sub("[^a-z]", "", str(e.get("hook_event_name") or e.get("hookEventName")).lower())
-        act = {"userpromptsubmit": Gate.user_prompt, "pretooluse": Gate.pre, "posttooluse": Gate.post, "posttoolusefailure": Gate.failed}.get(event)
+        act = {"userpromptsubmit": Gate.user_prompt, "pretooluse": Gate.pre, "posttooluse": Gate.post, "posttoolusefailure": Gate.failed,
+               "postcompact": Gate.compacted, "sessionstart": Gate.session_start}.get(event)
         if act is None:
             return
         data = os.environ.get("GROK_PLUGIN_DATA") or os.environ.get("CLAUDE_PLUGIN_DATA") or os.path.expanduser("~/.spiral-gate")
@@ -486,6 +571,7 @@ def main():
             g = Gate(e, data)
             before = json.dumps(g.s)
             r = act(g)
+            more = g.due() if event.startswith("posttooluse") else None
             if json.dumps(g.s) != before:
                 with contextlib.suppress(OSError):
                     g.save()
@@ -496,8 +582,13 @@ def main():
             return
     if r and event == "pretooluse":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": r[0], "permissionDecisionReason": r[1]}}))
-    elif r:
-        print(json.dumps({"decision": r[0], "reason": r[1]}))
+    elif r and r[0] == "context":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": r[1]}}))
+    elif r or more:
+        out = {"decision": r[0], "reason": r[1]} if r else {}
+        if more:
+            out["hookSpecificOutput"] = {"hookEventName": "PostToolUse" if event == "posttooluse" else "PostToolUseFailure", "additionalContext": more}
+        print(json.dumps(out))
 
 
 if __name__ == "__main__":

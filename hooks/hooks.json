@@ -1,5 +1,5 @@
 {
-  "description": "Asks the user before GOAL.md changes, and records what was agreed.",
+  "description": "Asks the user before GOAL.md changes, records what was agreed, and gives the agent the goal again after a summary.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -39,6 +39,29 @@
     "PostToolUseFailure": [
       {
         "matcher": "^(search_replace|write|Write|Edit|MultiEdit|apply_patch|run_terminal_command|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${GROK_PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/hooks/gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${GROK_PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/hooks/gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "^compact$",
         "hooks": [
           {
             "type": "command",
