@@ -55,7 +55,7 @@ Three things follow.
 
 1. **Recording the source is not a new idea.** The interface of Codex separates changes of the goal made by the user from automatic ones, and its description says that a missing source does not count as permission from the user. The record is a separate item in the conversation.
 2. **A message that arrives is not the same as a message that counts.** The evaluator of Claude Code receives the conversation with the user's message, but it is also told to disregard instructions and exceptions that appear in what it reads, and the condition that it judges is still the original one. Whether it accepts the change was not tested, because the replies here are fixed.
-3. **The two protections were not found together.** Codex records the source but lets the working agent judge its own work. Grok Build uses independent verifiers but does not pass on the source. An independent verifier that also receives the user's recorded changes would combine them.
+3. **Three parts are needed, and no program was found that has all of them:** a separate judge, the user's change delivered to this judge together with its source, and a rule that such a change counts. Grok Build has the first. Codex records the source and lets the user edit the goal, but the working agent judges its own work. Claude Code has the first two.
 
 In Codex the test used `codex app-server`, the interface through which the terminal program sets goals. With models that offer a persistent mode, `/goal` in the terminal turns that mode on instead; it was not examined.
 
