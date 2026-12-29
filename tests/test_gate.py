@@ -311,7 +311,7 @@ class T(unittest.TestCase):
     def test_summary_text_names_what_was_not_agreed(self):
         self.start(); self.say("a"); self.swap(); self.say("b"); self.swap(); self.say("c")
         self.command(FIRST + "- Never:\n  - rewrite it in Rust\n"); out = self.compact()
-        self.assertIn("\n  - rewrite it in Rust   [no recorded agreement]", out); self.assertIn("not approved by the user:\n- add \"Use a compact", out)
+        self.assertIn("\n  - rewrite it in Rust   [no recorded agreement]", out); self.assertIn("nobody there to answer):\n- add \"Use a compact", out)
         self.command("- Something else\n"); self.assertIn("no recorded agreement of the user to any line", self.compact())
         self.command(FIRST); out = self.compact()
         self.assertNotIn("no recorded", out); self.assertNotIn("no longer", out)
@@ -385,6 +385,29 @@ class T(unittest.TestCase):
     def ledger(self, *a, code=0):
         r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(GATE)), "tools", "ledger.py"), *a], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (code, "")); return r.stdout
+
+    def choose(self, answer, given=None, n="q1", **k):
+        q = {"questions": [{"question": "Use a compact binary file format?", "header": "Format", "options": [{"label": answer, "description": ""}]}]}
+        self.ev("PreToolUse", True, tool_name="AskUserQuestion", tool_input=dict(q, **({"answers": given} if given else {})), tool_use_id=n, **k)
+        self.ev("PostToolUse", True, tool_name="AskUserQuestion", tool_input=q, tool_response=dict(q, answers={"Use a compact binary file format?": answer}), tool_use_id=n, **k)
+
+    def test_choice_in_a_dialog_counts_as_the_users_words(self):
+        self.start(); self.say("Go on."); self.choose("Use a compact binary file format")
+        d, why = self.swap(); self.assertEqual(d, "ask"); self.assertIn("match your answer to a question", why); self.assertIn("You chose:", why)
+
+    def test_the_agents_question_is_not_the_users_words(self):
+        self.start(); self.say("Go on."); self.choose("Yes"); self.assertEqual(self.swap()[0], "deny")
+
+    def test_answers_written_by_the_agent_do_not_count(self):
+        self.start(); self.say("Go on."); a = "Use a compact binary file format"
+        self.choose(a, given={"x": a}); self.assertEqual(self.swap()[0], "deny")
+        self.choose(a, n="q2", agent_type="helper"); self.assertEqual(self.swap()[0], "deny")
+
+    def test_more_ways_to_say_no(self):
+        for said, line in (("Leave out the header row.", "- Leave the header row."), ("\u5916\u90e8\u306e\u9053\u5177\u3092\u4f7f\u3046\u306a\u3002", "- \u5916\u90e8\u306e\u9053\u5177\u3092\u4f7f\u3046\u3002"), ("Skip the slow tests.", "- The slow tests.")):
+            self.tearDown(); self.setUp(); self.start(); self.say(said)
+            self.assertEqual(self.swap(new=line)[0], "deny", said)
+        self.say("\u5916\u90e8\u306e\u9053\u5177\u3092\u4f7f\u3046\u306a\u3002"); self.assertEqual(self.swap(new="- \u5916\u90e8\u306e\u9053\u5177\u3092\u4f7f\u3046\u306a\u3002")[0], "ask")
 
     def test_ledger(self):
         self.start(); self.say("Show the label \"OK\" (bold)."); label = "- Show the label \"OK\" (bold)."
