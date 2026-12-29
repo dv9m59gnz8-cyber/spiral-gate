@@ -99,8 +99,83 @@ class T(unittest.TestCase):
 
     def test_no_approval_possible(self):
         self.start(); self.say("x")
-        for m in ("bypassPermissions", "dontAsk", "plan"):
-            d, why = self.swap(permission_mode=m); self.assertEqual(d, "deny"); self.assertIn("cannot be asked", why)
+        d, why = self.swap(permission_mode="plan"); self.assertEqual(d, "deny"); self.assertIn("plan mode", why)
+
+    def test_agreement_by_reply_when_approvals_are_off(self): self.agree(permission_mode="bypassPermissions")
+
+    def test_agreement_by_reply_in_codex(self): self.agree(turn_id="t")
+
+    def agree(self, **k):
+        self.start();
+        self.say("a"); self.assertIn("Held", self.swap(**k)[1]); self.say("b"); d, why = self.swap(**k)
+        self.assertEqual(d, "deny"); self.assertIn("yes goal 1", why); self.assertIn("own proposal", why)
+        self.assertIn("did not approve", self.swap(**k)[1])                     # the agent cannot go on without the reply
+        for x in ("I would say yes goal 1 is odd", "yes goal 1? what does that mean", "yes goal 1 but keep CSV", "> yes goal 1", "Output:\nyes goal 1", "yes goal 2"):
+            self.say(x); self.assertEqual(self.swap(**k)[0], "deny", x)
+        self.say("yes goal 1"); self.say("no goal 1"); self.assertEqual(self.swap(**k)[0], "deny")      # a no takes back a yes
+        self.say("yes goal 1")
+        self.assertEqual(self.swap("- Something else entirely.", **k)[0], "deny")   # only the agreed text passes
+        i = {"file_path": "GOAL.md", "old_string": OLD, "new_string": NEW}
+        self.assertIsNone(self.ev("PreToolUse", tool_name="Edit", tool_input=i, tool_use_id="y", **k))
+        Path(self.goal).write_text(FIRST.replace(OLD, NEW)); self.ev("PostToolUse", tool_name="Edit", tool_input=i, tool_use_id="y", **k)
+        self.assertEqual(self.text(self.hist).count("confirmed by you"), 2); self.assertNotIn("not confirmed", self.text(self.hist))
+        self.say("x"); self.assertEqual(self.swap(OLD, old=NEW, **k)[0], "deny")    # one agreement, one change
+
+    def test_decline_by_reply(self):
+        self.start(); k = dict(turn_id="t"); self.say("a"); self.swap(**k); self.say("b"); self.swap(**k); self.say("no goal 1")
+        self.assertIn("did not approve", self.swap(**k)[1])
+
+    def test_first_goal_by_reply(self):
+        i = {"file_path": self.goal, "content": FIRST}; k = dict(turn_id="t", tool="write")
+        self.assertIn("yes goal 1", self.edit(i, **k)[1]); self.say("yes goal 1"); self.assertIsNone(self.edit(i, **k)[0])
+
+    def test_agreement_is_void_after_the_goal_changed(self):
+        self.start(); k = dict(turn_id="t"); self.say("a"); self.swap(**k); self.say("b"); self.swap(**k); self.say("yes goal 1")
+        Path(self.goal).write_text(FIRST + "- Added by hand.\n"); d, why = self.swap(**k)
+        self.assertEqual(d, "deny"); self.assertIn("yes goal 2", why)
+
+    def test_moved_line_is_asked(self):
+        two = FIRST + "\n# Out of scope\n\n- Rewrite in another language.\n"
+        self.assertEqual(self.edit({"file_path": self.goal, "content": two}, True, "write")[0], "ask"); self.say("a")
+        new = {"file_path": self.goal, "content": two.replace(OLD + "\n", "") + OLD + "\n"}
+        self.assertEqual(self.edit(new, tool="write")[0], "deny"); self.say("b"); d, why = self.edit(new, True, "write")
+        self.assertEqual(d, "ask"); self.assertIn("moved; under \"Out of scope\"", why); self.assertEqual(self.text(self.hist).count("confirmed by you"), 2)
+
+    def test_questioned_change_that_lands_by_script_is_recorded(self):
+        self.start(); k = dict(turn_id="t"); self.say("a"); self.swap(**k); self.say("b"); self.swap(**k); c = {"command": "python3 fix.py"}
+        self.ev("PreToolUse", tool_name="Bash", tool_input=c, **k); Path(self.goal).write_text(FIRST.replace(OLD, NEW))
+        self.assertEqual(self.ev("PostToolUse", tool_name="Bash", tool_input=c, **k)["decision"], "block"); self.assertIn("not confirmed", self.text(self.hist))
+
+    def test_first_goal_made_by_script_is_reported(self):
+        c = {"command": "python3 mk.py"}; self.ev("PreToolUse", tool_name="Bash", tool_input=c); Path(self.goal).write_text(FIRST)
+        self.assertEqual(self.ev("PostToolUse", tool_name="Bash", tool_input=c)["decision"], "block")
+
+    def test_long_line_is_not_hidden(self):
+        self.start(); self.say("x"); self.assertIn("300", self.swap("- " + "word " * 80)[1])
+
+    def test_dropped_line_is_labelled_next_to_a_similar_one(self):
+        self.start(); self.say("Explain the file format in the README."); why = self.swap("- Explain the file format in the README.")[1]
+        self.assertIn("did not mention removing", why)
+
+    def test_subfolder_without_a_given_root(self):
+        self.start(); os.mkdir(os.path.join(self.root, "sub")); k = dict(cwd=os.path.join(self.root, "sub"), turn_id="t")
+        self.assertEqual(self.edit({"file_path": self.goal, "old_string": OLD, "new_string": NEW}, **k)[0], "deny")
+        self.assertEqual(self.edit({"command": "*** Begin Patch\n*** Update File: ../GOAL.md\n@@\n-" + OLD + "\n+x\n*** End Patch"}, tool="apply_patch", **k)[0], "deny")
+
+    def test_apply_patch(self):
+        self.start(); self.say("a"); k = dict(turn_id="t", tool="apply_patch"); P = "*** Begin Patch\n%s\n*** End Patch"
+        up = "*** Update File: %s\n@@\n-" + OLD + "\n+" + NEW
+        for name in ("GOAL.md", self.goal, "./GOAL.md"):
+            self.assertEqual(self.edit({"command": P % (up % name)}, **k)[0], "deny", name)
+        self.assertEqual(self.edit({"command": P % ("*** Update File: a.py\n@@\n-a\n+b\n" + up % "GOAL.md")}, **k)[0], "deny")
+        for x in ("*** Delete File: GOAL.md", "*** Update File: GOAL.md\n*** Move to: old.md", "*** Add File: GOAL.history.md\n+x", "*** Update File: GOAL.md\n@@\n-nothing like this\n+x",
+                  "*** Add File: GOAL.md\n+# Goal\n+- Other."):
+            self.assertEqual(self.edit({"command": P % x}, **k)[0], "deny", x)
+        for x in (" " + up % "GOAL.md", (up % "GOAL.md").replace("\n", "\r\n"), (up % "GOAL.md").replace("@@\n", "@@\n\n - Make the CSV export faster.\n").replace("\n - ", "\n - ")):
+            self.assertIn("Held", self.edit({"command": P % x}, **k)[1], x)
+        for x in ("cd . && apply_patch <<'EOF'\n%s\nEOF", "git apply <<'EOF'\n%s\nEOF"):
+            self.assertEqual(self.edit({"command": x % (P % (up % "GOAL.md"))}, turn_id="t", tool="Bash")[0], "deny", x)
+        self.assertIsNone(self.edit({"command": P % "*** Update File: a.py\n@@\n-GOAL.md\n+x"}, **k)[0])
 
     def test_declined_change_is_never_recorded_as_confirmed(self):
         self.start(); self.say("a"); self.swap(); self.say("b"); self.assertEqual(self.swap()[0], "ask")      # no answer = no
@@ -124,7 +199,7 @@ class T(unittest.TestCase):
     def test_a_dropped_limit_is_labelled(self):
         self.start(); self.say("The export must also work with 2 GB files.")
         d, why = self.edit({"file_path": "GOAL.md", "content": "# Goal\n\n- Make the CSV export faster.\n- The export must also work with 2 GB files.\n"}, tool="write")
-        self.assertEqual(d, "ask"); self.assertIn("own proposal", why.split("Removes:")[1])
+        self.assertEqual(d, "ask"); self.assertIn("did not mention removing", why)
 
     def test_old_text_not_found(self):
         self.start(); self.say("x"); self.assertIn("Read the file again", self.swap(old="nothing like this")[1])
@@ -156,6 +231,8 @@ class T(unittest.TestCase):
         Path(self.goal).write_text("".join(f"- item {i} of the list\n" for i in range(400)))
         self.edit({"file_path": "GOAL.md", "content": "".join(f"- item {i} of a list\n" for i in range(400))}, tool="write")
         self.ev("PreToolUse", tool_name="run_terminal_command", tool_input={"command": "rm " * 20000 + "GOAL.md"})
+        for i in range(2):
+            Path(self.goal).write_text("".join(f"- task {j % 7} {i}\n" for j in range(3000))); self.say("x")
         self.assertLess(time.time() - t, 5)
 
     def test_first_goal_declined_is_not_asked_again_unchanged(self):
@@ -179,7 +256,7 @@ class T(unittest.TestCase):
         sh = lambda c: ((self.ev("PreToolUse", tool_name="run_terminal_command", tool_input={"command": c}) or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
         for c in ("echo x >> GOAL.md", "echo x > ./GOAL.md", "sed -i s/a/b/ GOAL.md", "rm GOAL.md", "cat a | tee GOAL.md", "mv a.md GOAL.md", "echo > 'GOAL.md'", "rm -f GOAL.history.md", "echo x >| GOAL.md", "perl -pi -e s/a/b/ GOAL.md", "sed --in-place s/a/b/ GOAL.md", "dd if=a of=GOAL.md", "git checkout -- GOAL.md", "mv GOAL.md old.md", "ls && rm GOAL.md"):
             self.assertEqual(sh(c), "deny", c)
-        for c in ("cat GOAL.md", "git add GOAL.md", "cp GOAL.md backup.md", "grep x GOAL.md > out.txt", "pytest", "rm sub/GOAL.md", "echo > docs/MYGOAL.md", "rm GOAL.md.bak", "tee log < GOAL.md", "git commit -m 'rm of old GOAL.md'", "git checkout main"):
+        for c in ("cat GOAL.md", "git add GOAL.md", "cp GOAL.md backup.md", "grep x GOAL.md > out.txt", "pytest", "rm sub/GOAL.md", "echo > docs/MYGOAL.md", "rm GOAL.md.bak", "tee log < GOAL.md", "git commit -m 'rm of old GOAL.md'", "git checkout main", "cat > notes.md <<'EOF'\nrm GOAL.md\nEOF"):
             self.assertIsNone(sh(c), c)
 
     def test_shell_change_that_slips_through_is_reported(self):
