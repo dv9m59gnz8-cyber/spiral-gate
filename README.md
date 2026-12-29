@@ -21,6 +21,30 @@ You keep what you want in `GOAL.md`, one line for each goal or limit. When the a
 
 Every change that you approve is written to `GOAL.history.md` with its time and source, so "when did I agree to this?" has an answer. You can edit `GOAL.md` by hand at any time.
 
+### After the conversation is summarized
+
+When a session gets long, the program replaces the conversation by a summary, and a limit that you set can be missing from it. Spiral Gate then gives the agent the text of `GOAL.md` again, outside the summary. It also names
+
+- each line that has no recorded agreement from you,
+- lines that you agreed to and that are no longer in the file, and
+- changes that you were asked about and did not approve.
+
+If no line has a recorded agreement, the text is not inserted: the agent is told to read the file and that you have not confirmed it. If you wrote the file by hand, or come from an older version, send `yes goal` as the whole message to confirm the file as it stands.
+
+### The goal ledger
+
+Say "show me the goal ledger". The agent then runs [`tools/ledger.py`](tools/ledger.py), which makes one page for one or several projects: when each goal changed, whose idea it was, and whether you agreed. Changes without an agreement come first. You can also run it yourself:
+
+```
+python3 tools/ledger.py OUTPUT_FOLDER PROJECT [PROJECT ...]
+```
+
+![A goal ledger for three made-up projects. Two changed lines have no recorded agreement.](images/ledger.png)
+
+*The projects in this picture are made up.*
+
+It also writes a CSV file and a JSONL file. The program prints a last hash: if you keep it somewhere else, `python3 tools/ledger.py verify ledger.jsonl LAST_HASH` later says whether the exported file was changed. The ledger stays on your computer.
+
 ## Install
 
 | Tool | Command |
@@ -49,17 +73,22 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 ## What it reads, stores, and sends
 
-- **Hooks:** `UserPromptSubmit`, and `PreToolUse` / `PostToolUse` / `PostToolUseFailure` for the edit, write, and shell tools only. Shell commands are looked at only to see whether they would write to `GOAL.md` or `GOAL.history.md`.
-- **Stores on your computer:** in projects that have `GOAL.md`, your last 50 messages (up to 4,000 characters each, for 30 days) and the open proposals, as plain text in the plugin's data directory, readable by your user only. They are needed to say whether a change came from you. A message with a password in it would be stored too. Uninstalling the plugin removes the directory unless you keep the data; you can also delete the `.json` files there at any time.
+- **Hooks:** `UserPromptSubmit`; `PostCompact` and `SessionStart` (only after a summary); and `PreToolUse` / `PostToolUse` / `PostToolUseFailure` for the edit, write, and shell tools only. Shell commands are looked at only to see whether they would write to `GOAL.md` or `GOAL.history.md`.
+- **Stores on your computer:** in projects that have `GOAL.md`, your last 50 messages (up to 4,000 characters each, for 30 days), the open proposals, and the lines that you confirmed, as plain text in the plugin's data directory, readable by your user only. They are needed to say whether a change came from you. A message with a password in it would be stored too. Uninstalling the plugin removes the directory unless you keep the data; you can also delete the `.json` files there at any time.
 - **Sends:** nothing. There is no network access, no telemetry, no dependency, and no credential.
-- One file does the work: [`hooks/gate.py`](hooks/gate.py), Python standard library only.
+- [`hooks/gate.py`](hooks/gate.py) is the gate, and [`tools/ledger.py`](tools/ledger.py) makes the ledger. Both use the Python standard library only.
 
 ## Limits
 
 - It protects the goal file, not the code. An agent can still do work that does not fit the goal.
 - "Words match your message" is a comparison of words, not of meaning. A line matches when at least 80% of its words and all of its numbers are in one of your messages, the closest sentence agrees with it on "not", and that sentence is not a question. "Replace A with B" and "replace B with A" still look the same to it. The question quotes your sentence so that you can judge.
 - Shell commands that write to the file in the usual ways are refused. A program can still change it in other ways. The change is then recorded as not confirmed and the agent is told to report it. An ordinary `git checkout` of another branch can cause such a record as well.
-- `GOAL.history.md` is a record, not proof: it is protected in the same way, and a program can change it without being noticed.
+- In Grok Build the goal returns with the first edit or shell command after the summary, not at once, because Grok Build reads nothing from a hook at that moment. An agent that only reads files or answers does not get it.
+- A command that only changes indentation, or that moves other lines around a nested line, can change the meaning without being noticed.
+- Invisible characters in a line are shown to you unchanged.
+- Giving the goal back does not make the agent follow it.
+- The ledger knows "you" only as whoever sat at the computer. It does not record names, and it does not list changes that were recorded before version 0.3.0.
+- `GOAL.history.md` is a record, not proof, and the ledger is only as good as this file: it is protected in the same way, and a program can change it without being noticed.
 - A declined proposal in clearly different words counts as a new one. A similar one is shown as similar.
 - In plan mode the goal stays as it is. A client that answers every question with yes by itself defeats the gate.
 - Turns that the program starts itself, such as a finished background task, may be counted as your messages.
@@ -68,18 +97,20 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 ## What has been checked
 
-The 43 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
+The 59 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
 
 | Program | What was run |
 |---|---|
-| Grok Build 1.0.122 | Approve, hold, ask once, decline, refuse, a change in the user's words; and agreement by reply with approvals switched off |
-| Codex 0.180.0 | Hold, question by number, refusal without the reply, agreement by reply, shell rule |
-| Claude Code 2.1.358 | Hold, shell rule, and agreement by reply with approvals switched off; the permission prompt was not run |
+| Grok Build 1.0.122 | Approve, hold, ask once, decline, refuse, a change in the user's words; agreement by reply with approvals switched off; and the return of the goal after `/compact` |
+| Codex 0.180.0 | Hold, question by number, refusal without the reply, agreement by reply, shell rule, and the return of the goal after an automatic summary |
+| Claude Code 2.1.358 | Hold, shell rule, agreement by reply with approvals switched off, and the return of the goal after `/compact`; the permission prompt was not run |
 
 It has **not** been tested on macOS or Windows, in long real projects, or for whether it improves results. Reports of what breaks are welcome in the [issues](https://github.com/dv9m59gnz8-cyber/spiral-gate/issues).
 
 ## Background
 
-The rules come from the paper [*Which changes may become an AI agent's new goal? The Spiral Gate*](https://dv9m59gnz8-cyber.github.io/wave-core-theory/papers/spiral-gate-v1.en.html) (not peer reviewed), which gives related work, nine ways in which the rules can fail, and four predictions that could turn out wrong. The paper's own program and its tests are in the [project repository](https://github.com/dv9m59gnz8-cyber/wave-core-theory/tree/main/spiral-gate).
+That limits get lost in summaries has been measured by others: in one study, rule violations rose from 0% to 30% after a summary, and repeating the rules outside the summary brought them back to 0% ([Chen 2026](https://arxiv.org/abs/2606.22528)). That study did not test this plugin.
+
+The rules of the gate come from the paper [*Which changes may become an AI agent's new goal? The Spiral Gate*](https://dv9m59gnz8-cyber.github.io/wave-core-theory/papers/spiral-gate-v1.en.html) (not peer reviewed), which gives related work, nine ways in which the rules can fail, and four predictions that could turn out wrong. The paper's own program and its tests are in the [project repository](https://github.com/dv9m59gnz8-cyber/wave-core-theory/tree/main/spiral-gate).
 
 Author: Masatsune Mekaru, independent researcher. The code and the text were written with a conversational AI. MIT License. This is a third-party plugin and is not affiliated with xAI, OpenAI, or Anthropic.
