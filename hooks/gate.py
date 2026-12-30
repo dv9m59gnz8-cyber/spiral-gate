@@ -22,7 +22,7 @@ import sys
 
 GOAL, HISTORY = "GOAL.md", "GOAL.history.md"
 EDIT = {"search_replace", "write", "edit", "multiedit", "apply_patch"}
-SHELL = {"run_terminal_command", "bash"}
+SHELL = {"run_terminal_command", "bash"}      # tools of other servers (mcp__...) are watched in the same way
 CHOICE = "askuserquestion"            # Claude Code: the agent offers options, and the user chooses or types
 KEEP, CLIP, DAYS = 50, 4000, 30       # messages kept, characters kept of each, days kept
 MAX_LINES, MAX_CHARS = 500, 60000     # a longer goal file is not judged, and agent edits to it are refused
@@ -76,6 +76,22 @@ def heading(line, text):
             heads.append(x)
             above = x
     return ""
+
+
+def place(line, text):
+    """Where a line stands: the heading above it, the line that it is nested under, and its indentation. None if it is not there."""
+    head, over = "", []
+    for x in (text or "").splitlines():
+        if not x.strip():
+            continue
+        deep = len(x) - len(x.lstrip())
+        over = [y for y in over if y[0] < deep]
+        if x.strip() == line:
+            return [head, over[-1][1] if over else "", deep]
+        over.append((deep, x.strip()))
+        if x.strip()[0] == "#":
+            head, over = x.strip(), []
+    return None
 
 
 def too_long(text):
@@ -144,7 +160,7 @@ def patch(text, ours, read_goal):
 
 def read(path):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:       # an invisible mark at the start is not part of the text
             return f.read()
     except (FileNotFoundError, NotADirectoryError):
         return None
@@ -153,6 +169,7 @@ def read(path):
 def valid(s):
     ok = isinstance(s, dict) and isinstance(s.get("turn"), int) and isinstance(s.get("n"), int) and isinstance(s.get("seen", 0), int) and (s.get("goal") is None or isinstance(s["goal"], str))
     ok = ok and all(isinstance(s.get(k), list) and all(isinstance(x, dict) for x in s[k]) for k in ("messages", "proposals"))
+    ok = ok and isinstance(s.get("past", []), list) and all(isinstance(x, dict) and {"t", "text", "place"} <= set(x) for x in s.get("past", []))
     ok = ok and all(isinstance(s.get(k, []), list) and all(isinstance(x, str) for x in s.get(k, [])) for k in ("ok", "remind", "told", "skip"))
     ok = ok and all({"t", "text"} <= set(m) for m in s["messages"])
     return ok and all({"rem", "add", "t", "turn", "status", "notes", "id"} <= set(p) for p in s["proposals"])
@@ -172,6 +189,7 @@ class Gate:
         self.mode = get("permission_mode", "permissionMode") or "default"
         self.tool = get("toolName", "tool_name").lower()
         self.input = e.get("toolInput", e.get("tool_input", {}))
+        self.shell = self.tool in SHELL or self.tool.startswith("mcp__")
         self.answer = e.get("tool_response", e.get("toolResponse"))
         self.id = get("toolUseId", "tool_use_id")
         self.child = get("subagentType", "agent_type")
@@ -189,6 +207,9 @@ class Gate:
         except ValueError:
             s = None
         self.s = s if valid(s) else dict(messages=[], proposals=[], turn=0, n=0, goal=None)
+        if self.s["goal"]:        # saved by a version that kept an invisible mark at the start
+            self.s["goal"] = self.s["goal"].lstrip("\ufeff")
+            self.s["ok"] = [x.lstrip("\ufeff") for x in self.s.get("ok", [])]
         self.s["messages"] = [m for m in self.s["messages"] if self.now - m["t"] < DAYS * 86400]
 
     @staticmethod
@@ -238,7 +259,9 @@ class Gate:
             return
         yes = how.startswith("confirmed")
         if yes:
-            self.s["ok"] = ([x for x in self.s.get("ok", []) if x not in rem and x not in add] + add)[-2 * MAX_LINES:]
+            ok = self.s.get("ok", [])
+            self.s["past"] = ([m for m in self.s.get("past", []) if m["text"] not in rem and m["text"] not in add] + [dict(t=self.now, text=x, place=place(x, self.s["goal"])) for x in rem if x in ok and x not in add and place(x, self.s["goal"])])[-MAX_LINES:]
+            self.s["ok"] = ([x for x in ok if x not in rem and x not in add] + add)[-2 * MAX_LINES:]
         else:      # a line that was moved without the user may stand under another heading now
             self.s["ok"] = [x for x in self.s.get("ok", []) if not (x in rem and x in add)]
         note = lambda x: f" ({notes[x]})" if notes and x in notes else ""
@@ -253,10 +276,19 @@ class Gate:
         with open(fd, "a", encoding="utf-8", errors="replace") as f:
             f.write(out)
 
+    def pending(self, wait, xs):
+        """Is one of these lines in a question of this turn whose answer is not reported yet?"""
+        return wait and any(x in xs for p in self.s["proposals"] if p["id"] and (p["status"] == "using" or (p["status"] == "asked" and not p.get("n"))) and p["turn"] == self.s["turn"] for x in p["add"] + p["rem"])
+
     def reconcile(self, how="changed outside the gate (by hand or by another program)", wait=True):
         """Note a change of GOAL.md that did not pass through the gate. Returns the change, if any."""
         cur, old = read(self.goal), self.s["goal"]
         if old is None or cur == old:
+            if old is None and cur is not None and self.s.get("absent") == "wait" and not self.pending(wait, lines(cur)):
+                self.s["absent"] = False
+                self.record("created outside the gate, not confirmed", [], lines(cur)[:MAX_LINES])
+            elif old is None and self.s.get("absent") == "wait":
+                return None
             self.s["goal"] = cur
             return None
         if too_long(old) or too_long(cur):
@@ -264,8 +296,7 @@ class Gate:
             self.record(how + "; too long to compare", ["(not listed)"], [])
             return ["(too long to compare)"], []
         rem, add = changed(old, cur)
-        open_adds = [x for p in self.s["proposals"] if wait and p["id"] and (p["status"] == "using" or (p["status"] == "asked" and not p.get("n"))) and p["turn"] == self.s["turn"] for x in p["add"] + p["rem"]]
-        if any(x in open_adds for x in rem + add):
+        if self.pending(wait, rem + add):
             return None        # perhaps an approved edit that is not reported yet: look again at the next event
         self.s["goal"] = cur
         self.record(how, rem, add)
@@ -339,7 +370,7 @@ class Gate:
     def pre(self):
         if not isinstance(self.input, dict):
             raise TypeError("tool input")
-        if self.tool in SHELL:
+        if self.shell:
             return self.pre_shell()
         if self.tool == CHOICE and self.input.get("answers"):      # answers that the agent wrote itself are not the user's
             self.s["skip"] = (self.s.get("skip", []) + [self.id])[-20:]
@@ -358,6 +389,7 @@ class Gate:
             return None
         if which == "history":
             return "deny", f"{HISTORY} is written by Spiral Gate only. Leave it unchanged."
+        new = new and new.lstrip("\ufeff")
         last = self.s["goal"]
         self.reconcile()
         self.listen()
@@ -410,7 +442,10 @@ class Gate:
         if refused and exact and not found:
             return "deny", (f"This change was put to the user on {self.when(old['t'])}, and the user did not approve it (a no, or nobody there to answer). {GOAL} stays as it is. "
                             "Do not propose it again unless the user brings it up.")
-        if not found and (old is None or (old["status"] == "held" and old["turn"] == self.s["turn"])):
+        # Going back: the user agreed to this very line in this very place before, and later to its removal.
+        tried = [x for p in self.s["proposals"] if p["status"] in ("asked", "held") for x in p["add"]]
+        back = {m["text"]: m["t"] for m in self.s.get("past", []) if m["text"] in src and not src[m["text"]] and m["text"] not in tried and m["place"] == place(m["text"], self.new)}
+        if not found and not (back and all(x in back or src[x] for x in src)) and (old is None or (old["turn"] == self.s["turn"] and (old["status"] == "held" or (refused and not exact)))):
             if old is None:
                 self.propose(rem, add, "held")
             return "deny", (f"Held: this change is not in the user's messages, so {GOAL} stays as it is. Go on with the present goal, "
@@ -418,7 +453,7 @@ class Gate:
                             "If the user did ask for it, write the line in the user's own words. "
                             "If you propose it again in a later turn, the user is asked once.")
         said = lambda m, no: f"words match your {'answer to a question' if m['chosen'] else 'message'} of {self.when(m['t'])}" if m else no
-        notes = {**{x: said(m, GONE) for x, m in gone.items()}, **{x: said(m, OWN) for x, m in src.items()}, **{x: "moved" for x in moved}}
+        notes = {**{x: said(m, GONE) for x, m in gone.items()}, **{x: said(m, OWN) for x, m in src.items()}, **{x: f"not in your messages; the file had this line with your agreement until {self.when(t)}" for x, t in back.items()}, **{x: "moved" for x in moved}}
         for x in add:
             if heading(x, self.new):
                 notes[x] += f"; under {quote(heading(x, self.new))}"
@@ -465,9 +500,13 @@ class Gate:
 
     def pre_shell(self):
         cmd = str(self.input.get("command") or "")
-        self.s["absent"] = read(self.goal) is None
-        if not self.s["absent"]:
+        if read(self.goal) is None:
+            self.s["absent"] = True
+        else:
+            self.s["absent"] = self.s.get("absent") == "wait" and "wait"
             self.reconcile()
+        if self.tool not in SHELL:
+            return None        # a tool of another server may work on another computer: watch, do not judge its text
         if "*** Begin Patch" in cmd and not (self.by_reply and re.match(r"\s*(?:apply_patch|applypatch)\s", cmd)):   # Codex reports a plain one again as apply_patch
             hist, _, goal, _ = patch(cmd, self.kind, lambda: "")
             if hist or goal:
@@ -488,11 +527,13 @@ class Gate:
     def post(self):
         if self.tool == CHOICE:
             return self.chosen()
-        if self.tool in SHELL:
-            how = "while a command ran (for example git or a script), not confirmed through the gate"
+        if self.shell:
+            how = "while a command or a tool of another server ran (for example git or a script), not confirmed through the gate"
             cur = read(self.goal)
             if self.s["goal"] is not None:
                 ch = self.reconcile("changed " + how)
+            elif self.s.get("absent") and cur is not None and self.pending(True, lines(cur)):
+                self.s["absent"], ch = "wait", None        # perhaps the first goal, approved and not reported yet
             elif self.s.pop("absent", False) and cur is not None:
                 ch = ([], lines(cur)[:MAX_LINES])
                 self.record("created " + how, *ch)
@@ -500,7 +541,7 @@ class Gate:
             else:
                 ch = None
             if ch:
-                return "block", (f"{GOAL} changed while this command ran, and the user has not confirmed the change. Removed: {ch[0]}. Added: {ch[1]}. "
+                return "block", (f"{GOAL} changed while this command or tool ran, and the user has not confirmed the change. Removed: {ch[0]}. Added: {ch[1]}. "
                                  "Tell the user, and offer to restore the earlier text.")
             return None
         i = self.input if isinstance(self.input, dict) else {}
