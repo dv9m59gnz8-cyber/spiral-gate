@@ -15,7 +15,7 @@ import re
 import sys
 
 IDEA = {"words": "Words match a user message", "agent": "The agent's own proposal", "unmentioned": "Removal that the user did not mention",
-        "moved": "Moved line", "stands": "Confirmed as it stood in the file", "first": "First goal", "unknown": "Not recorded"}
+        "moved": "Moved line", "stands": "Confirmed as it stood in the file", "back": "A line that you had agreed to before", "first": "First goal", "unknown": "Not recorded"}
 
 
 def plain(text):
@@ -23,7 +23,7 @@ def plain(text):
 
 
 def kind(note):
-    for start, name in (("words match your message", "words"), ("the agent's own proposal", "agent"), ("you did not mention", "unmentioned"), ("moved", "moved"), ("first goal", "first"), ("confirmed as the file stands", "stands")):
+    for start, name in (("words match your", "words"), ("not in your messages; the file had", "back"), ("the agent's own proposal", "agent"), ("you did not mention", "unmentioned"), ("moved", "moved"), ("first goal", "first"), ("confirmed as the file stands", "stands")):
         if note.startswith(start):
             return name
     return "unknown"
@@ -34,7 +34,7 @@ def read(folder, name):
     root, path = os.path.realpath(folder), os.path.realpath(os.path.join(folder, name))
     if not path.startswith(os.path.join(root, "")) or not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         return f.read()
 
 
@@ -65,7 +65,7 @@ def digest(before, row):
 def verify(path, last=None):
     """(is it all right, what to say)"""
     h = "0" * 64
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         for n, line in enumerate(f, 1):
             try:
                 row = json.loads(line)
