@@ -169,6 +169,66 @@ class T(unittest.TestCase):
         Path(self.goal).write_text(FIRST + "- Added by hand.\n"); d, why = self.swap(**k)
         self.assertEqual(d, "deny"); self.assertIn("yes goal 2", why)
 
+    def test_going_back_to_an_agreed_line_is_asked_at_once(self):
+        self.start(); self.say("Use a compact binary file format."); self.assertEqual(self.swap(yes=True)[0], "ask")
+        self.say("Sorry, back to how it was."); d, why = self.swap(OLD, NEW)
+        self.assertEqual(d, "ask"); self.assertIn("with your agreement until", why); self.assertNotIn("own proposal", why)
+        self.say("Go on."); self.assertEqual(self.swap(OLD, NEW)[0], "deny")        # declined: not asked again
+
+    def test_a_line_that_was_never_agreed_does_not_come_back(self):
+        self.start(); Path(self.goal).write_text(FIRST + "- By hand.\n", encoding="utf-8"); self.say("a")
+        Path(self.goal).write_text(FIRST, encoding="utf-8"); self.say("b")
+        self.assertEqual(self.swap(OLD + "\n- By hand.")[0], "deny")
+
+    def test_change_by_a_tool_of_another_server_is_reported(self):
+        self.start(); self.assertIsNone(self.ev("PreToolUse", tool_name="mcp__files__write_file", tool_input={"path": "GOAL.md"}))
+        Path(self.goal).write_text(FIRST.replace(OLD, NEW), encoding="utf-8")
+        r = self.ev("PostToolUse", tool_name="mcp__files__write_file", tool_input={"path": "GOAL.md"})
+        self.assertEqual(r["decision"], "block"); self.assertIn("not confirmed", r["reason"])
+        self.assertIsNone(self.ev("PostToolUse", tool_name="mcp__files__read_file", tool_input={"path": "a"}))
+
+    def test_an_invisible_mark_at_the_start_is_no_change(self):
+        self.start(); Path(self.goal).write_text("\ufeff" + FIRST, encoding="utf-8"); self.say("a")
+        self.assertIsNone(self.edit({"file_path": self.goal, "content": FIRST}, tool="write")[0])
+
+    def flip(self, first, second, line):
+        """A line is agreed in one place, removed with agreement, and put back by the agent in another place."""
+        self.edit({"file_path": self.goal, "content": first}, True, "write"); self.say("Remove this: " + line.strip("- "))
+        self.assertEqual(self.edit({"file_path": self.goal, "old_string": line + "\n", "new_string": ""}, True)[0], "ask")
+        self.say("Go on."); return self.edit({"file_path": self.goal, "content": second}, tool="write")[0]
+
+    def test_an_agreed_line_under_another_heading_is_not_going_back(self):
+        self.assertEqual(self.flip("# Goal\n- Fast.\n## Out of scope\n- Rewrite it in Rust.\n", "# Goal\n- Fast.\n- Rewrite it in Rust.\n## Out of scope\n", "- Rewrite it in Rust."), "deny")
+
+    def test_an_agreed_line_under_another_parent_is_not_going_back(self):
+        self.assertEqual(self.flip("# Goal\n- Never do this:\n  - Send mail.\n- Always do this:\n", "# Goal\n- Never do this:\n- Always do this:\n  - Send mail.\n", "  - Send mail."), "deny")
+
+    def test_a_new_idea_does_not_ride_on_an_old_line(self):
+        self.start(); self.say("Use a compact binary file format."); self.swap(yes=True); self.say("Go on.")
+        self.assertEqual(self.swap(OLD + "\n- Add a web page.", NEW)[0], "deny")
+        self.say("Sorry, back to how it was."); self.assertEqual(self.swap(OLD, NEW)[0], "ask")
+        self.assertEqual(self.swap(OLD + "\n- Port it.", NEW)[0], "deny")       # after a no, in the same turn
+
+    def test_first_goal_approved_beside_a_tool_of_another_server(self):
+        i = {"file_path": self.goal, "content": FIRST}
+        self.ev("PreToolUse", tool_name="write", tool_input=i, tool_use_id="w"); self.ev("PreToolUse", tool_name="mcp__a__b", tool_input={})
+        Path(self.goal).write_text(FIRST, encoding="utf-8")
+        self.assertIsNone(self.ev("PostToolUse", tool_name="mcp__a__b", tool_input={})); self.ev("PostToolUse", tool_name="write", tool_input=i, tool_use_id="w")
+        self.assertIn("confirmed by you", self.text(self.hist)); self.assertNotIn("not confirmed", self.text(self.hist))
+
+    def test_first_goal_that_is_never_reported_is_recorded_later(self):
+        self.ev("PreToolUse", tool_name="write", tool_input={"file_path": self.goal, "content": FIRST}, tool_use_id="w"); self.ev("PreToolUse", tool_name="mcp__a__b", tool_input={})
+        Path(self.goal).write_text(FIRST, encoding="utf-8"); self.ev("PostToolUse", tool_name="mcp__a__b", tool_input={}); self.say("Go on.")
+        self.assertIn("not confirmed", self.text(self.hist)); self.assertNotIn("confirmed by you", self.text(self.hist))
+
+    def test_commands_for_another_computer_are_not_judged(self):
+        self.start(); self.assertIsNone(self.ev("PreToolUse", tool_name="mcp__ssh__exec", tool_input={"command": "echo hi > GOAL.md"}))
+
+    def test_first_goal_with_an_invisible_mark_made_by_edit(self):
+        i = {"file_path": self.goal, "old_string": "", "new_string": "\ufeff" + FIRST}
+        self.ev("PreToolUse", tool_name="edit", tool_input=i, tool_use_id="w"); Path(self.goal).write_text("\ufeff" + FIRST, encoding="utf-8")
+        self.ev("PostToolUse", tool_name="edit", tool_input=i, tool_use_id="w"); self.assertIn("confirmed by you", self.text(self.hist))
+
     def test_moved_line_is_asked(self):
         two = FIRST + "\n# Out of scope\n\n- Rewrite in another language.\n"
         self.assertEqual(self.edit({"file_path": self.goal, "content": two}, True, "write")[0], "ask"); self.say("a")
@@ -460,6 +520,12 @@ class T(unittest.TestCase):
         f.write_text(whole.replace("Make the CSV", "Take the CSV"), encoding="utf-8"); self.assertIn("line 1", self.ledger("verify", str(f), code=1))
         f.write_text("\n".join(whole.splitlines()[:2]) + "\n", encoding="utf-8"); self.ledger("verify", str(f), last, code=1); self.assertIn("cannot be seen", self.ledger("verify", str(f)))
         f.write_text("[1]\n", encoding="utf-8"); self.ledger("verify", str(f), code=1); self.ledger(out, "/no/such", code=2); self.ledger("verify", "/no/such", code=1)
+
+    def test_ledger_names_answers_and_lines_that_came_back(self):
+        self.start(); self.choose("Use a compact binary file format"); self.swap(yes=True); self.say("Sorry, back to how it was."); self.swap(OLD, NEW, yes=True)
+        out = os.path.join(self.d.name, "out"); self.ledger(out, self.root)
+        ideas = [json.loads(x)["idea"] for x in self.text(out + "/ledger.jsonl").splitlines()]
+        self.assertIn("words", ideas[2:4]); self.assertEqual(ideas[-1], "back"); self.assertNotIn("unknown", ideas)
 
     def test_ledger_with_a_hostile_history(self):
         x = "<script>document.title=42</script>"; out = os.path.join(self.d.name, "out")
