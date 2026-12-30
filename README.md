@@ -79,11 +79,13 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 ## What it reads, stores, and sends
 
-- **Hooks:** `UserPromptSubmit`; `SubagentStart` and `SubagentStop`, which act only for the verifiers of Grok Build; `PostCompact` and `SessionStart` (only after a summary); and `PreToolUse` / `PostToolUse` / `PostToolUseFailure` for the edit, write, and shell tools only. Shell commands are looked at only to see whether they would write to `GOAL.md` or `GOAL.history.md`.
-- **Stores on your computer:** in projects that have `GOAL.md`, your last 50 messages (up to 4,000 characters each, for 30 days), the open proposals, and the lines that you confirmed, as plain text in the plugin's data directory, readable by your user only. They are needed to say whether a change came from you. A message with a password in it would be stored too. Uninstalling the plugin removes the directory unless you keep the data; you can also delete the `.json` files there at any time.
+- **Hooks:** `UserPromptSubmit`; `SubagentStart` and `SubagentStop`, which act only for the verifiers of Grok Build; `PostCompact` and `SessionStart` (only after a summary); and `PreToolUse` / `PostToolUse` / `PostToolUseFailure` for the edit, write, and shell tools, the question dialog of Claude Code, and the tools of other servers (MCP). Shell commands are looked at only to see whether they would write to `GOAL.md` or `GOAL.history.md`. For MCP tools the program only compares `GOAL.md` before and after the call. The client hands it the input and the result of the call as well, and it neither uses nor stores them.
+- **Stores on your computer:** in projects that have `GOAL.md`, your last 50 messages (up to 4,000 characters each, for 30 days), the open proposals, the lines that you confirmed, and up to 500 lines that you confirmed and later agreed to remove, as plain text in the plugin's data directory, readable by your user only. They are needed to say whether a change came from you. A message with a password in it would be stored too. Uninstalling the plugin removes the directory unless you keep the data; you can also delete the `.json` files there at any time.
 - **Reads in Grok Build:** the session record that Grok Build keeps on your computer, for messages that you sent while the agent worked. The path of this record is stored for each running verifier and removed when it has answered, or after a day.
 - **Sends:** nothing by itself. The note for a verifier goes to the same model service as the rest of the session. There is no network access, no telemetry, no dependency, and no credential.
 - [`hooks/gate.py`](hooks/gate.py) is the gate, [`hooks/verifier.py`](hooks/verifier.py) speaks to the verifiers, and [`tools/ledger.py`](tools/ledger.py) makes the ledger. All use the Python standard library only.
+
+Twelve scenes in which a tool has to tell your idea from the agent's, with the ones that this plugin fails, are in [notes/ten-scenes](notes/ten-scenes/README.md).
 
 ## Limits
 
@@ -92,9 +94,9 @@ This must be the whole message. It lets exactly that change through, once, and o
 - In Claude Code, an option that you choose in a question dialog of the agent, or an answer that you type there, counts as your words. The option was written by the agent, so the question says "You chose". The text of the agent's own question does not count, so a plain "Yes" matches nothing.
 - The part for verifiers was run with scripted replies: your message arrives, and a verifier can correct its verdict. How a real verifier decides was not tested. It depends on the name that Grok Build gives to its verifiers and on the form of its session record. If a later version changes either, it does nothing. An agent that can write to the session record could put words there.
 - Prompts whose sender the record does not show clearly, for example after a summary has replaced the conversation, are not passed on to verifiers.
-- Nothing is kept from before `GOAL.md` exists. If the agent leaves something out of the first goal, a later line for it is treated as the agent's idea until you mention it again.
+- Nothing is kept from before `GOAL.md` exists. If the agent leaves something out of the first goal, a later line for it is treated as the agent's idea until you mention it again. If you agreed to a line and later agreed to remove it through the gate, and the agent puts it back in the same place, you are asked at once, with the date of the removal.
 - When nobody can answer, for example in `claude -p`, the client refuses the change. The record then says that you did not approve it, "a no, or nobody there to answer", because the gate cannot tell the two apart.
-- Shell commands that write to the file in the usual ways are refused. A program can still change it in other ways. The change is then recorded as not confirmed and the agent is told to report it. An ordinary `git checkout` of another branch can cause such a record as well.
+- Shell commands that write to the file in the usual ways are refused. A program can still change it in other ways. If this happens while a command runs, or while a tool of another server (MCP) runs, the change is recorded as not confirmed and the agent is told to report it, even if you made it by hand in that moment. If it happens later, for example by a program that keeps running in the background, it is only recorded, and the lines are marked as not agreed when the goal is given back after a summary. An ordinary `git checkout` of another branch can cause such a record as well.
 - In Grok Build the goal returns with the first edit or shell command after the summary, not at once, because Grok Build reads nothing from a hook at that moment. An agent that only reads files or answers does not get it.
 - A command that only changes indentation, or that moves other lines around a nested line, can change the meaning without being noticed. When two lines are exchanged, one of them can keep its agreement under another heading.
 - Invisible characters in a line are shown to you unchanged.
@@ -109,15 +111,15 @@ This must be the whole message. It lets exactly that change through, once, and o
 
 ## What has been checked
 
-The 82 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
+The 94 tests cover the rules above (`python3 -m unittest discover tests`). The plugin was also installed and run in the real programs on Linux, with a scripted stand-in for the model:
 
-The parts for `/goal` and for messages sent into a running turn were run with version 0.4.0, the other rows with earlier versions.
+The parts for `/goal` and for messages sent into a running turn were run with version 0.4.0, the change through an MCP tool with version 0.4.1, and the rest with earlier versions.
 
 | Program | What was run |
 |---|---|
 | Grok Build 1.0.122 | Approve, hold, ask once, decline, refuse, a change in the user's words; agreement by reply with approvals switched off; the return of the goal after `/compact`; a message sent into the running turn; and `/goal` with a message during the work, with a message after a pause, and without one |
 | Codex 0.180.0 | Hold, question by number, refusal without the reply, agreement by reply, shell rule, and the return of the goal after an automatic summary |
-| Claude Code 2.1.358 | Hold, shell rule, agreement by reply with approvals switched off, and the return of the goal after `/compact`; an option chosen in the question dialog, followed by the permission prompt and its approval |
+| Claude Code 2.1.358 | Hold, shell rule, agreement by reply with approvals switched off, and the return of the goal after `/compact`; an option chosen in the question dialog, followed by the permission prompt and its approval; a change of the file through an MCP tool, which was reported to the agent |
 
 It has **not** been tested on macOS or Windows, in long real projects, or for whether it improves results. Reports of what breaks are welcome in the [issues](https://github.com/dv9m59gnz8-cyber/spiral-gate/issues).
 
