@@ -1,5 +1,5 @@
 """Run with: python3 -m unittest discover tests"""
-import json, os, subprocess, sys, tempfile, time, unittest
+import json, os, random, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 GATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "gate.py")
 OLD, NEW = "- Do not change the file format.", "- Use a compact binary file format."
@@ -15,7 +15,7 @@ class T(unittest.TestCase):
         self.d.cleanup()
 
     def ev(self, event, claude=False, **k):
-        e = {"hook_event_name": event, "cwd": self.root, "permission_mode": "default"}
+        e = {"hook_event_name": event, "cwd": self.root, "permission_mode": "default", "session_id": "s1"}
         for a, b in k.items():
             e[a if claude else {"tool_name": "toolName", "tool_input": "toolInput", "tool_use_id": "toolUseId", "agent": "subagentType"}.get(a, a)] = b
         r = subprocess.run([sys.executable, GATE], input=json.dumps(e), capture_output=True, text=True,
@@ -532,6 +532,350 @@ class T(unittest.TestCase):
         e = json.dumps(dict(time=x, agreed=True, how=x, changes=[["added", x, "moved; under " + x], [x, x, x]]))
         Path(self.hist).write_text(f"## {x}\n\n- added: \"{x}\"\n<!-- spiral-gate {e} -->\n<!-- spiral-gate {{}} -->\n<!-- spiral-gate {{\"a\": {'[' * 200000}}} -->\n", encoding="utf-8"); os.mkdir(self.goal)
         self.ledger(out, self.root); self.assertNotIn("<script", self.text(out + "/ledger.html"))
+
+    # several sessions in one project
+    def test_a_prompt_in_another_session_is_not_the_next_turn(self):
+        self.start(); self.say("Go on."); self.assertIn("Held", self.swap()[1])
+        self.say("What does this function do?", session_id="s2"); self.assertIn("Held", self.swap()[1])
+        self.say("Continue."); self.assertEqual(self.swap()[0], "ask")
+
+    def test_a_change_held_in_one_session_is_new_in_another(self):
+        self.start(); self.say("Go on."); self.swap(); self.say("Hello.", session_id="s2")
+        self.assertIn("Held", self.swap(session_id="s2")[1]); self.say("Continue.", session_id="s2"); self.assertEqual(self.swap(session_id="s2")[0], "ask")
+        self.assertIn("did not approve", self.swap()[1])        # asked once in the project, not once in each session
+
+    def test_a_reworded_refusal_is_not_asked_in_the_same_turn_because_of_another_session(self):
+        self.start(); self.say("a"); self.swap(); self.say("b"); self.assertEqual(self.swap()[0], "ask"); self.say("x", session_id="s2")
+        self.assertEqual(self.swap("- Use a compact binary file format now.")[0], "deny")
+
+    def test_without_a_session_nothing_counts_as_a_later_turn(self):
+        self.start(); k = dict(session_id=""); self.say("a", **k); self.assertIn("Held", self.swap(**k)[1]); self.say("b", **k); self.assertIn("Held", self.swap(**k)[1])
+        self.say("Use a compact binary file format.", **k); self.assertEqual(self.swap(**k)[0], "ask")
+
+    def test_an_approved_edit_is_confirmed_despite_a_prompt_in_another_session(self):
+        self.start(); self.say("Use a compact binary file format."); self.assertEqual(self.swap(tool_use_id="e")[0], "ask")
+        Path(self.goal).write_text(FIRST.replace(OLD, NEW), encoding="utf-8"); self.say("Hello.", session_id="s2")
+        self.ev("PostToolUse", tool_name="search_replace", tool_input={"file_path": "GOAL.md"}, tool_use_id="e")
+        self.assertNotIn("outside the gate", self.text(self.hist)); self.assertEqual(self.text(self.hist).count(": confirmed by you\n"), 2)
+
+    def test_resume_and_summary_keep_the_turn(self):
+        self.start(); self.say("a"); self.swap(); self.raw("PostCompact"); self.compact(); self.raw("SessionStart", source="resume")
+        self.assertIn("Held", self.swap()[1]); self.say("b"); self.assertEqual(self.swap()[0], "ask")
+
+    def test_words_from_another_session_are_named_as_such(self):
+        self.start(); self.say("Use a compact binary file format.", session_id="s2"); self.say("Go on."); d, why = self.swap()
+        self.assertEqual(d, "ask"); self.assertIn("in another session", why)
+
+    def test_messages_during_the_work_are_read_in_each_session(self):
+        self.start(); one = self.record(("Use a compact binary file format.", True)); time.sleep(0.01)
+        two = os.path.join(self.d.name, "two"); os.mkdir(two); real, self.d.name = self.d.name, two
+        try: p = self.record(("Hurry up.", True))
+        finally: self.d.name = real
+        self.swap("- Other words.", transcriptPath=p, session_id="s2"); d, why = self.swap(transcriptPath=one)
+        self.assertEqual(d, "ask"); self.assertIn("match your message", why)
+
+    def test_a_goal_made_by_script_beside_another_session_is_reported(self):
+        c = {"command": "python3 mk.py"}; self.ev("PreToolUse", tool_name="Bash", tool_input=c, tool_use_id="a")
+        for e in ("PreToolUse", "PostToolUse"): self.ev(e, tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="b", session_id="s2")
+        Path(self.goal).write_text(FIRST); self.assertEqual(self.ev("PostToolUse", tool_name="Bash", tool_input=c, tool_use_id="a")["decision"], "block")
+
+    def test_a_line_that_an_approved_edit_overwrites_is_reported(self):
+        self.start(); self.say("Use a compact binary file format."); inp = {"file_path": self.goal, "content": FIRST.replace(OLD, NEW)}
+        self.assertEqual(self.edit(inp, tool="write", tool_use_id="w")[0], "ask"); Path(self.goal).write_text(FIRST + "- By hand.\n"); self.say("x", session_id="s2")
+        Path(self.goal).write_text(inp["content"]); r = self.ev("PostToolUse", tool_name="write", tool_input=inp, tool_use_id="w")
+        self.assertEqual(r["decision"], "block"); self.assertIn("By hand", r["reason"])
+
+    def test_many_events_at_once_lose_nothing(self):
+        self.start(); env = dict(os.environ, GROK_PLUGIN_DATA=os.path.join(self.d.name, "data"))
+        ps = [subprocess.Popen([sys.executable, GATE], stdin=subprocess.PIPE, env=env) for _ in range(20)]
+        for i, p in enumerate(ps): p.stdin.write(json.dumps(dict(hook_event_name="UserPromptSubmit", cwd=self.root, session_id=f"p{i}", prompt=f"message {i}")).encode()); p.stdin.close()
+        for p in ps: self.assertEqual(p.wait(), 0)
+        s = self.state(); self.assertEqual({m["text"] for m in s["messages"]}, {f"message {i}" for i in range(20)}); self.assertEqual((s["turn"], len(s["turns"])), (20, 20))
+
+    # errors hold the change
+    def state(self): return json.loads(self.file().read_text())
+    def file(self): return [x for x in Path(self.d.name, "data").iterdir() if x.suffix == ".json"][0]
+
+    def test_a_lock_that_is_not_freed_holds_the_change(self):
+        import fcntl
+        self.start(); self.say("Use a compact binary file format."); os.symlink(self.goal, os.path.join(self.root, "link.md"))
+        with open(os.path.join(self.d.name, "data", "lock")) as f:
+            fcntl.flock(f, fcntl.LOCK_EX); t = time.time()
+            for name in ("GOAL.md", "link.md"): self.assertIn("internal error", self.edit({"file_path": name, "old_string": OLD, "new_string": NEW})[1])
+            self.assertLess(time.time() - t, 18); self.assertIsNone(self.edit({"file_path": "a.py", "content": "x"}, tool="write")[0])
+        self.assertEqual(self.swap()[0], "ask")
+
+    def test_a_lock_of_a_program_that_died_is_free(self):
+        self.start(); self.say("a"); p = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time;f=open(sys.argv[1],'a');fcntl.flock(f,2);print(1,flush=True);time.sleep(60)", os.path.join(self.d.name, "data", "lock")], stdout=subprocess.PIPE)
+        p.stdout.readline(); p.kill(); p.wait(); p.stdout.close(); self.assertIn("Held", self.swap()[1])
+
+    def test_a_state_that_cannot_be_saved_holds_the_change(self):
+        self.start(); self.say("Use a compact binary file format."); g = Path(self.d.name, "gate.py")
+        g.write_text(Path(GATE).read_text(encoding="utf-8").replace("os.replace(tmp, self.file)", "raise OSError"), encoding="utf-8")
+        e = dict(hook_event_name="PreToolUse", cwd=self.root, session_id="s1", tool_name="Edit", tool_input={"file_path": "GOAL.md", "old_string": OLD, "new_string": NEW})
+        r = subprocess.run([sys.executable, str(g)], input=json.dumps(e), capture_output=True, text=True, env=dict(os.environ, GROK_PLUGIN_DATA=os.path.join(self.d.name, "data")))
+        self.assertIn('"deny"', r.stdout)
+
+    # what is kept, and for how long
+    def age(self, days):
+        """Moves every time in the state back."""
+        def back(x):
+            if isinstance(x, list): return [back(y) for y in x]
+            return {k: v - days * 86400 if k == "t" else back(v) for k, v in x.items()} if isinstance(x, dict) else x
+        s = {k: back(v) for k, v in self.state().items()}; s["since"] = {k: v - days * 86400 for k, v in s.get("since", {}).items()}; self.file().write_text(json.dumps(s))
+
+    def kept(self, word="hunter2"): return any(word in f.read_text() for f in Path(self.d.name, "data").rglob("*") if f.is_file())
+    SECRET = "Drop the compact binary file format, my password is hunter2"
+
+    def test_a_quoted_message_in_an_open_question_is_gone_after_30_days(self):
+        self.start(); self.say("Use a compact binary file format."); self.swap(OLD + "\n" + NEW, yes=True); self.say(self.SECRET); self.assertEqual(self.swap(OLD, OLD + "\n" + NEW)[0], "ask")
+        self.age(29); self.say("x"); self.assertTrue(self.kept()); self.age(2); self.say("y"); self.assertFalse(self.kept())
+
+    def test_a_quoted_message_of_a_removal_is_gone_30_days_after_it_was_written(self):
+        self.start(); self.say("Use a compact binary file format."); self.swap(OLD + "\n" + NEW, yes=True); self.say(self.SECRET); self.age(20)
+        self.assertEqual(self.swap(OLD, OLD + "\n" + NEW, yes=True)[0], "ask"); self.age(9); self.say("x"); self.assertTrue(self.kept())       # the removal is 9 days old, the message 29
+        self.age(2); self.assertIsNone(self.ev("PreToolUse", tool_name="Bash", tool_input={"command": "ls"})); self.assertFalse(self.kept())      # any event is enough
+        self.assertIn("you agreed to remove", self.swap(OLD + "\n" + NEW)[1])
+
+    def test_only_the_quoted_sentence_is_copied(self):
+        self.start(); self.say("You can drop the rule not to change the file format. My password is hunter2."); self.swap("", yes=True); s = self.state(); s["messages"] = []
+        self.assertIn("drop the rule", json.dumps(s)); self.assertNotIn("hunter2", json.dumps(s)); self.assertNotIn("hunter2", self.text(self.hist))
+
+    def test_an_unfinished_file_is_removed(self):
+        self.start(); f = Path(str(self.file()) + ".12345"); f.write_text("hunter2"); self.assertIsNone(self.ev("PreToolUse", tool_name="Bash", tool_input={"command": "ls"})); self.assertFalse(f.exists())
+
+    def test_marks_of_many_sessions_are_limited(self):
+        self.start(); s = self.state(); s["heard"] = {"": 5, **{f"h{i}": 100 + i for i in range(400)}}; self.file().write_text(json.dumps(s))
+        self.swap(transcriptPath=self.record(("Hurry up.", True))); h = self.state()["heard"]; self.assertEqual(len(h), 200); self.assertEqual(h[""], 301); self.assertIn("s1", h)
+
+    def test_a_state_with_a_wrong_type_is_started_anew(self):
+        self.start(); self.say("x"); good = self.state()
+        for k, v in (("messages", [{"t": "x", "text": "a"}]), ("messages", [{"t": 1, "text": 1}]), ("messages", [{"t": 1e300, "text": "a"}]), ("withdrawn", [{"t": 1, "text": "a", "said": "b"}]), ("proposals", [{"rem": 1, "add": [], "t": 1, "turn": 1, "status": "held", "notes": {}, "id": ""}])):
+            self.file().write_text(json.dumps({**good, k: v})); self.assertIn("Held", self.swap()[1], (k, v))
+
+    def test_a_pipe_in_place_of_a_record_does_not_block(self):
+        self.start(); os.mkfifo(os.path.join(self.d.name, "t.jsonl")); os.mkfifo(os.path.join(self.d.name, "updates.jsonl")); self.say("Use a compact binary file format.", **self.cc("p1")); t = time.time()
+        self.assertEqual(self.swap(**self.cc("p1"))[0], "ask"); self.swap("- x", transcriptPath=os.path.join(self.d.name, "updates.jsonl")); self.assertLess(time.time() - t, 5)
+
+    def test_many_long_records_are_not_all_read(self):
+        self.start()
+        for i in range(8):
+            p = self.talk(*((f"{i}-{j}", f"{i}-{j - 1}" if j else None, "", "x") for j in range(150000)), name=f"r{i}.jsonl"); self.say("Use a compact binary file format.", prompt_id=f"q{i}", transcript_path=p, session_id=f"r{i}")
+            self.talk((f"{i}-m", f"{i}-9", f"q{i}", "x"), (f"{i}-n", f"{i}-9", f"o{i}", "x"), name=f"r{i}.jsonl")
+        self.say("Go on.", **self.cc("p1")); self.talk(("a", None, "p1", "Go on.")); t = time.time(); d, why = self.swap(**self.cc("p1"))
+        self.assertLess(time.time() - t, 7); self.assertTrue(d == "deny" or "not checked" in why)
+
+    def test_do_not_forget_is_not_a_refusal(self):
+        for x in ("Please do not forget to use a compact binary file format.", "Don't forget: use a compact binary file format."):
+            self.tearDown(); self.setUp(); self.start(); self.say(x); self.assertEqual(self.swap()[0], "ask", x)
+        self.say("Do not forget: do not use a compact binary file format."); self.setback(); self.assertIn("says otherwise", self.swap()[1])
+
+    def test_a_long_goal_with_long_messages_is_fast(self):
+        rnd = random.Random(2); some = lambda n: " ".join("".join(rnd.choices("abcdefghijklmnopqrstuvwxyz", k=5)) for _ in range(n)); limit = float(os.environ.get("SPIRAL_GATE_SECONDS", 3))
+        doc = lambda: "# Goal\n" + "".join(f"- {some(12)}\n" for _ in range(490)); self.start(); took = []
+        def timed(f, *a, **k): t = time.time(); r = f(*a, **k); took.append(round(time.time() - t, 2)); return r
+        for _ in range(3): Path(self.goal).write_text(doc()); timed(self.say, "yes goal")
+        s = self.state(); self.assertGreater(len(s["withdrawn"]), 400); now = time.time()
+        s["messages"] = [dict(t=now - 60 + i, text=some(670)[:4000], session="s1", pid="") for i in range(50)]; self.file().write_text(json.dumps(s)); new = {"file_path": self.goal, "content": doc()}
+        self.assertEqual(timed(self.edit, new, tool="write")[0], "deny"); self.say("x"); self.assertEqual(timed(self.edit, new, tool="write")[0], "ask")
+        if os.environ.get("SPIRAL_GATE_SECONDS"): print("seconds:", took)
+        self.assertLess(max(took), limit)
+
+    def test_state_of_the_version_before(self):
+        self.start(); self.say("Use a compact binary file format."); self.swap(yes=True); self.say("a"); self.swap(NEW + "\n- Add a web page.", NEW); s = self.state()
+        for k in ("turns", "paths", "since", "withdrawn", "heard", "running"): s.pop(k, None)
+        for x in s["messages"] + s["proposals"]:
+            for k in ("session", "pid", "agent", "said"): x.pop(k, None)
+        self.file().write_text(json.dumps(s)); self.assertIn("Held", self.swap(NEW + "\n- Add a web page.", NEW)[1])        # unknown session: held once more
+        d, why = self.swap(OLD, NEW); self.assertEqual(d, "ask"); self.assertIn("with your agreement until", why)
+
+    def test_the_version_before_can_read_the_state(self):
+        old = os.environ.get("SPIRAL_GATE_OLD")        # path of a gate.py of version 0.4.1
+        if not old: self.skipTest("set SPIRAL_GATE_OLD to the gate.py of 0.4.1")
+        global GATE
+        self.start(); self.say("Use a compact binary file format."); self.assertEqual(self.swap(yes=True)[0], "ask"); self.say("a"); self.swap(NEW + "\n- Add a web page.", NEW); GATE, now = old, GATE
+        try: self.say("b"); self.assertEqual(self.swap(NEW + "\n- Add a web page.", NEW)[0], "ask"); self.assertEqual(len(self.state()["messages"]), 3)
+        finally: GATE = now
+        self.say("c"); self.assertIn("did not approve", self.swap(NEW + "\n- Add a web page.", NEW)[1])
+
+    # messages removed with /rewind in Claude Code
+    def talk(self, *rows, name="t.jsonl"):
+        """A session record like that of Claude Code 2.1.358: (id, id above, prompt id, text or fields)."""
+        p = os.path.join(self.d.name, name)
+        with open(p, "a", encoding="utf-8") as f:
+            for u, up, pid, x in rows:
+                e = {"uuid": u, "parentUuid": up, "type": "user" if pid else "assistant", "isSidechain": False, "message": {"content": x}}
+                f.write(json.dumps({**e, **({"promptId": pid, "origin": {"kind": "human"}} if pid else {}), **(x if isinstance(x, dict) else {})}) + "\n")
+        return p
+
+    def cc(self, pid, **k): return dict(prompt_id=pid, transcript_path=os.path.join(self.d.name, "t.jsonl"), **k)
+
+    def two(self):
+        self.start(); self.say("Hello.", **self.cc("p1")); self.say("Use a compact binary file format.", **self.cc("p2"))
+        self.talk(("a", None, "p1", "Hello."), ("b", "a", "", "hi"), ("c", "b", "p2", "Use a compact binary file format."), ("d", "c", "", "ok"))
+
+    def test_a_removed_message_is_not_quoted(self):
+        self.two(); self.say("Go on.", **self.cc("p3")); self.talk(("e", "b", "p3", "Go on."), ("f", "e", "", "x")); d, why = self.swap(**self.cc("p3"))
+        self.assertEqual(d, "deny"); self.assertIn("Held", why)
+        self.say("Next.", **self.cc("p4")); self.talk(("g", "f", "p4", "Next.")); why = self.swap(**self.cc("p4"))[1]
+        self.assertIn("own proposal", why); self.assertNotIn("You wrote", why)
+
+    def test_a_removed_drop_is_not_quoted(self):
+        self.start(); self.say("Use a compact binary file format.", **self.cc("p1")); self.talk(("a", None, "p1", "x")); self.swap(OLD + "\n" + NEW, yes=True, **self.cc("p1"))
+        self.say("Drop the compact binary file format.", **self.cc("p2")); self.talk(("b", "a", "p2", "x")); self.assertEqual(self.swap(OLD, OLD + "\n" + NEW, yes=True, **self.cc("p2"))[0], "ask")
+        self.say("Go on.", **self.cc("p3")); self.talk(("c", "a", "p3", "x")); why = self.swap(OLD + "\n" + NEW, **self.cc("p3"))[1]
+        self.assertIn("you agreed to remove", why); self.assertNotIn("you wrote", why)
+
+    def test_a_message_that_was_not_removed_is_quoted(self):
+        self.two(); self.say("Go on.", **self.cc("p3")); self.talk(("e", "d", "p3", "Go on.")); d, why = self.swap(**self.cc("p3"))
+        self.assertEqual(d, "ask"); self.assertIn("You wrote", why); self.assertNotIn("not checked", why)
+
+    def test_a_message_removed_in_another_session_is_not_quoted(self):
+        self.two(); self.talk(("e", "b", "p3", "Go on."), ("f", "e", "", "x")); q = os.path.join(self.d.name, "u.jsonl")
+        self.talk(("z", None, "q1", "Hi."), name="u.jsonl"); k = dict(prompt_id="q1", transcript_path=q, session_id="s2"); self.say("Hi.", **k); self.assertEqual(self.swap(**k)[0], "deny")
+
+    def test_summaries_do_not_remove_messages(self):
+        for more in ({}, {"messagesSummarized": 2}):
+            self.tearDown(); self.setUp(); self.two(); self.say("Go on.", **self.cc("p3"))
+            self.talk(("s", None, "", {"type": "system", "subtype": "compact_boundary", "logicalParentUuid": "b" if more else "d", "compactMetadata": more}), ("e", "s", "p3", "Go on."))
+            why = self.swap(**self.cc("p3"))[1]; self.assertIn("You wrote", why); self.assertNotIn("not checked", why)
+
+    def test_a_removed_message_stays_removed_after_a_summary(self):
+        self.two(); self.say("Go on.", **self.cc("p3"))
+        self.talk(("s", None, "", {"type": "system", "subtype": "compact_boundary", "logicalParentUuid": "b", "compactMetadata": {}}), ("e", "s", "p3", "Go on.")); self.assertEqual(self.swap(**self.cc("p3"))[0], "deny")
+
+    def test_a_removed_message_that_was_sent_during_the_work(self):
+        self.start(); self.say("Hello.", **self.cc("p1")); self.say("Use a compact binary file format.", **self.cc("p1")); self.say("Go on.", **self.cc("p2"))
+        self.talk(("a", None, "p1", "Hello."), ("b", "a", "", {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "Use a compact binary file format."}}), ("c", "a", "p2", "Go on."))
+        self.assertEqual(self.swap(**self.cc("p2"))[0], "deny")
+
+    def test_a_record_that_cannot_be_read_is_said(self):
+        self.two(); self.say("Go on.", **self.cc("p3"))
+        for text in ("", "{}\n[]\nx\n", '{"uuid": "e", "type": "user", "promptId": "p3", "parentUuid": "nowhere"}\n'):
+            Path(self.d.name, "t.jsonl").write_text(text); d, why = self.swap(**self.cc("p3")); self.assertEqual(d, "ask"); self.assertIn("not checked whether you removed it", why); self.setback()
+
+    def setback(self):
+        s = self.state(); s["proposals"] = []; self.file().write_text(json.dumps(s))
+
+    def test_a_held_change_of_a_removed_turn_is_held_again(self):
+        self.start(); self.say("a", **self.cc("p1")); self.talk(("a", None, "p1", "a")); self.assertIn("Held", self.swap(**self.cc("p1"))[1])
+        self.say("b", **self.cc("p2")); self.talk(("b", None, "p2", "b")); self.assertIn("Held", self.swap(**self.cc("p2"))[1])
+        self.say("c", **self.cc("p3")); self.talk(("c", "b", "p3", "c")); self.assertEqual(self.swap(**self.cc("p3"))[0], "ask")
+
+    def test_a_yes_that_was_removed_does_not_count(self):
+        self.start(); k = lambda p: self.cc(p, permission_mode="bypassPermissions"); self.say("Use a compact binary file format.", **k("p1")); self.talk(("a", None, "p1", "Use a compact binary file format."))
+        self.assertIn("yes goal 1", self.swap(**k("p1"))[1]); self.say("yes goal 1", **k("p2")); self.talk(("b", "a", "p2", "yes goal 1"))
+        self.say("Go on.", **k("p3")); self.talk(("c", "a", "p3", "Go on.")); self.assertEqual(self.swap(**k("p3"))[0], "deny")
+        self.say("yes goal 1", **k("p4")); self.talk(("d", "c", "p4", "yes goal 1")); self.assertIsNone(self.swap(**k("p4"))[0])
+
+    def changed_gate(self, a, b):
+        """The gate with one line replaced, for example with no time to read."""
+        global GATE
+        text = Path(GATE).read_text(encoding="utf-8"); self.assertEqual(text.count(a), 1, a); g = Path(self.d.name, "gate.py"); g.write_text(text.replace(a, b), encoding="utf-8")
+        self.addCleanup(globals().__setitem__, "GATE", GATE); GATE = str(g)
+
+    def yes(self, session="s1"):
+        """A yes in the chat, in an earlier turn. Returns the fields of the turn after it."""
+        k = lambda p, **m: self.cc(p, permission_mode="bypassPermissions", **m); self.start(); self.say("Use a compact binary file format.", **k("p1")); self.talk(("a", None, "p1", "x")); self.assertIn("yes goal 1", self.swap(**k("p1"))[1])
+        other = dict(session_id=session, transcript_path=os.path.join(self.d.name, "t.jsonl" if session == "s1" else "o.jsonl")); self.say("yes goal 1", **{**k("p2"), **other})
+        self.talk(("b", "a" if session == "s1" else None, "p2", "yes goal 1"), name="t.jsonl" if session == "s1" else "o.jsonl")
+        self.say("Go on.", **k("p3")); self.talk(("c", "b" if session == "s1" else "a", "p3", "x")); return k("p3")
+
+    def not_used(self, k, **more):
+        d, why = self.swap(**{**k, **more}); self.assertEqual(d, "deny"); self.assertIn("Your earlier yes goal 1 is not used", why); self.assertIn("yes goal 2", why); self.assertIn("compact binary", why)
+        self.assertEqual(self.text(self.goal), FIRST); return why
+
+    def test_a_yes_of_an_earlier_turn_counts_if_the_record_shows_it(self):
+        for s in ("s1", "s2"):
+            self.tearDown(); self.setUp(); self.assertIsNone(self.swap(**self.yes(s))[0], s)
+
+    def test_a_yes_that_cannot_be_checked_in_time_is_not_used(self):
+        for s in ("s1", "s2"):
+            self.tearDown(); self.setUp(); k = self.yes(s); self.changed_gate("YES_TIME = 4 ", "YES_TIME = -1 "); self.not_used(k); self.doCleanups()
+            self.say("yes goal 2", **self.cc("p4", permission_mode="bypassPermissions")); self.talk(("d", "c", "p4", "x")); self.assertIsNone(self.swap(**self.cc("p4", permission_mode="bypassPermissions"))[0])
+
+    def test_a_yes_is_not_used_without_its_record(self):
+        for name in ("t.jsonl", "o.jsonl"):
+            self.tearDown(); self.setUp(); k = self.yes("s2"); os.remove(os.path.join(self.d.name, name)); self.not_used(k)
+
+    def test_a_yes_that_cannot_be_checked_becomes_a_question_where_one_can_be_asked(self):
+        k = self.yes(); os.remove(os.path.join(self.d.name, "t.jsonl")); d, why = self.swap(**{**k, "permission_mode": "default"}); self.assertEqual(d, "ask"); self.assertIn("Your earlier yes goal 1 is not used", why)
+
+    def test_a_removed_yes_beside_a_long_record(self):
+        k = self.yes("s2"); self.talk(("n", None, "p9", "x"), name="o.jsonl"); f = open(os.path.join(self.d.name, "t.jsonl"), "r+"); own = f.read(); f.seek(0)
+        f.writelines('{"uuid":"z%d","parentUuid":"x","type":"assistant","isSidechain":false}\n' % i for i in range(900000)); f.write(own); f.close()
+        t = time.time(); d, why = self.swap(**k); self.assertEqual(d, "deny"); self.assertLess(time.time() - t, 9); self.assertTrue("not used" in why or "did not approve" in why, why)
+
+    def test_a_first_goal_with_a_yes_that_cannot_be_checked(self):
+        i = {"file_path": self.goal, "content": FIRST}; k = lambda p: self.cc(p, permission_mode="bypassPermissions"); self.edit(i, tool="write", **k("p1")); self.say("yes goal 1", **k("p2")); self.say("Go on.", **k("p3"))
+        d, why = self.edit(i, tool="write", **k("p3")); self.assertEqual(d, "deny"); self.assertIn("is not used", why); self.assertIn("yes goal 2", why)
+
+    def test_a_no_during_the_work_that_cannot_be_read_stops_the_yes(self):
+        self.start(); k = dict(permission_mode="bypassPermissions"); self.say("Use a compact binary file format.", **k); self.swap(**k); self.say("yes goal 1", **k); p = os.path.join(self.d.name, "updates.jsonl")
+        self.not_used(k, transcriptPath=p); self.say("yes goal 2", **k); Path(p).write_text('{"interjection" "user_message_chunk"\n')
+        self.assertIn("yes goal 2 is not used", self.swap(transcriptPath=p, **k)[1]); self.say("yes goal 3", **k); Path(p).write_text(""); self.assertIsNone(self.swap(transcriptPath=p, **k)[0])
+
+    def test_a_reply_that_cannot_be_stored_is_sent_back(self):
+        self.start(); self.changed_gate("os.replace(tmp, self.file)", "raise OSError"); self.assertEqual(self.say("no goal 1")["decision"], "block"); self.assertIsNone(self.say("Go on."))
+        self.assertFalse([f for f in os.listdir(os.path.join(self.d.name, "data")) if ".json." in f])
+
+    def test_a_call_in_an_unknown_form_is_not_let_through(self):
+        for goal in (True, False):
+            if goal: self.start()
+            else: self.tearDown(); self.setUp()
+            for tool, inp in (("write", {"file_path": "GOAL.md", "contents": "x"}), ("write", {"target": "GOAL.md", "content": "x"}), ("edit", {"file_path": "GOAL.md", "oldText": "", "newText": "x"}), ("edit", {"file_path": "GOAL.md", "edits": [{"a": 1}]}),
+                              ("apply_patch", {"patch": "*** Begin Patch\n*** Delete File: GOAL.md\n*** End Patch"}), ("bash", {"cmd": "rm GOAL.md"}), ("bash", {"command": "true;" * 500 + "rm GOAL.md"}), ("bash", {"command": "true " * 50000 + "; rm GOAL.md"})):
+                self.assertEqual(self.edit(inp, tool=tool)[0], "deny", (goal, tool, str(inp)[:60]))
+        self.assertIsNone(self.edit({"command": "true;" * 500}, tool="bash")[0]); self.assertIsNone(self.edit({"target": "a.py"}, tool="write")[0])
+        r = subprocess.run([sys.executable, GATE], input=json.dumps(dict(cwd=self.root, tool_name="Write", tool_input={"file_path": "GOAL.md", "content": "x"})), capture_output=True, text=True, env=dict(os.environ, GROK_PLUGIN_DATA=os.path.join(self.d.name, "data"))); self.assertIn('"deny"', r.stdout)
+
+    def test_a_message_into_the_running_turn_is_not_the_next_turn(self):
+        self.start(); self.say("a", **self.cc("p1")); self.talk(("a", None, "p1", "a")); self.swap(**self.cc("p1")); self.say("Hurry.", **self.cc("p1")); self.assertIn("Held", self.swap(**self.cc("p1"))[1])
+
+    def test_a_message_from_another_session_is_not_the_users(self):
+        self.start(); self.say("Use a compact binary file format.", **self.cc("p1")); self.talk(("a", None, "p1", {"origin": {"kind": "peer"}})); self.assertEqual(self.swap(**self.cc("p1"))[0], "deny")
+
+    def test_claude_started_with_an_agent_name(self):
+        self.start(); k = self.cc("p1", agent_type="reviewer"); self.talk(("a", None, "p1", "x")); self.say("Use a compact binary file format.", **k); self.assertEqual(self.swap(**k)[0], "ask")
+
+    def test_a_background_subagent_has_no_next_turn_of_its_own(self):
+        self.start(); self.say("a", **self.cc("p1")); self.talk(("a", None, "p1", "a")); k = self.cc("p1", agent_id="x1", agent_type="helper"); self.assertIn("Held", self.swap(**k)[1])
+        self.say("b", **self.cc("p2")); self.talk(("b", "a", "p2", "b")); self.assertIn("Held", self.swap(**k)[1]); self.assertEqual(self.swap(**self.cc("p2"))[0], "ask")
+
+    # a request that the user took back
+    def dropped(self, said="Drop the compact binary file format."):
+        self.start(); self.say("Use a compact binary file format."); self.assertEqual(self.swap(OLD + "\n" + NEW, yes=True)[0], "ask")
+        self.say(said); self.assertEqual(self.swap(OLD, OLD + "\n" + NEW, yes=True)[0], "ask"); self.say("Go on.")
+
+    def test_a_withdrawn_line_does_not_match_the_older_request(self):
+        self.dropped(); d, why = self.swap(OLD + "\n" + NEW)
+        self.assertEqual(d, "ask"); self.assertNotIn("match your", why); self.assertNotIn("You wrote: \"Use", why)
+        self.assertIn("you agreed to remove this line on", why); self.assertIn("When it was removed, you wrote: \"Drop the compact", why)
+
+    def test_a_withdrawn_line_in_other_words_is_held_and_shown(self):
+        self.dropped(); x = OLD + "\n- Use a compact binary file format now."; self.say("Use a more compact binary file format now, or not at all?"); self.assertIn("Held", self.swap(x)[1]); self.say("Next."); why = self.swap(x)[1]
+        self.assertIn("own proposal", why); self.assertIn("you agreed to remove \"Use a compact binary file format.\"", why)
+
+    def test_a_new_request_after_the_removal_counts(self):
+        self.dropped(); self.say("Use a compact binary file format after all."); d, why = self.swap(OLD + "\n" + NEW, yes=True)
+        self.assertEqual(d, "ask"); self.assertIn("match your message", why); self.assertNotIn("you agreed to remove", why)
+        self.say("Go on."); d, why = self.swap(OLD, OLD + "\n" + NEW); self.assertIn("Held", why)        # the older "Drop" is used up as well
+
+    def test_a_dropped_limit_is_withdrawn(self):
+        self.start(); self.say("You can drop the rule not to change the file format."); self.assertEqual(self.swap("", yes=True)[0], "ask"); self.say("Go on.")
+        why = self.edit({"file_path": "GOAL.md", "content": FIRST}, tool="write")[1]; self.assertIn("you agreed to remove", why); self.assertNotIn("match your", why)
+
+    def test_a_request_taken_back_before_it_was_written_down(self):
+        for no in ("Do not use a compact binary file format after all.", "Forget the compact binary file format, do not use it.", "Cancel that: use a compact binary file format."):
+            self.tearDown(); self.setUp(); self.start(); self.say("Use a compact binary file format."); self.say(no); d, why = self.swap()
+            self.assertEqual(d, "deny", no); self.assertIn("says otherwise", why, no); self.say("Next."); why = self.swap()[1]; self.assertIn("own proposal", why); self.assertIn(no.split(",")[0], why)
+
+    def test_a_limit_taken_back_before_it_was_written_down(self):
+        self.start(); self.say("Do not change the public interface."); self.say("Drop the rule that you do not change the public interface."); self.assertIn("says otherwise", self.swap(OLD + "\n- Do not change the public interface.")[1])
+
+    def test_a_line_removed_by_hand_is_mentioned(self):
+        self.start(); self.say("Use a compact binary file format."); self.swap(OLD + "\n" + NEW, yes=True); Path(self.goal).write_text(FIRST); self.say("Go on."); d, why = self.swap(OLD + "\n" + NEW)
+        self.assertEqual(d, "ask"); self.assertIn("without a recorded agreement", why)
 
 if __name__ == "__main__":
     unittest.main()
