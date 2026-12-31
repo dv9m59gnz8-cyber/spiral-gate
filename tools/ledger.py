@@ -23,7 +23,7 @@ def plain(text):
 
 
 def kind(note):
-    for start, name in (("words match your", "words"), ("not in your messages; the file had", "back"), ("the agent's own proposal", "agent"), ("you did not mention", "unmentioned"), ("moved", "moved"), ("first goal", "first"), ("confirmed as the file stands", "stands")):
+    for start, name in (("words match your", "words"), ("not in your messages; the file had", "back"), ("you agreed to remove this line on", "back"), ("the agent's own proposal", "agent"), ("you did not mention", "unmentioned"), ("moved", "moved"), ("first goal", "first"), ("confirmed as the file stands", "stands")):
         if note.startswith(start):
             return name
     return "unknown"
